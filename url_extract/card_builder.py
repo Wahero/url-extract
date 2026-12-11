@@ -545,19 +545,20 @@ def build_card(video_path: str, content: dict, out_dir: str, source_url: str = '
 
     # 裁字幕带
     ordered = [frames_by_ts[ts] for ts in sorted(frames_by_ts)]
+    # 统一以 RGB 在内存中流转（OCR 需要 RGB 通道序），写盘前再转回 BGR。
+    # 修复：此前在 imwrite 前做了一次多余的 RGB->BGR 交换，导致落盘图片红蓝通道互换。
     clean_list = []
     for img in ordered:
+        img = cv2.cvtColor(img, cv2.COLOR_BGR2RGB)
         cropped, _ = crop_subtitle_band(img, subtitle_ratio)
         clean_list.append(cropped)
 
     report = {'removed': 0, 'corner_logos': [], 'per_frame': []}
     if remove_wm and clean_list:
-        import numpy as np
-        bgr_list = [cv2.cvtColor(im, cv2.COLOR_RGB2BGR) for im in clean_list]
-        cleaned, report = remove_watermarks_batch(bgr_list, keywords=keywords,
+        cleaned, report = remove_watermarks_batch(list(clean_list), keywords=keywords,
                                                    sweep=True, rects=wm_rects,
                                                    template_path=template_path)
-        clean_list = [cv2.cvtColor(im, cv2.COLOR_BGR2RGB) for im in cleaned]
+        clean_list = list(cleaned)
     else:
         report = {'removed': 0, 'corner_logos': [], 'per_frame': [], 'skipped': True}
 
