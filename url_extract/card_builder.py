@@ -468,7 +468,7 @@ def render_card_html(context: dict, template_dir: str = None) -> str:
 
 
 def render_pdf(html_path: str, pdf_path: str,
-               scales=(1.0, 0.97, 0.94, 0.91, 0.88, 0.85, 0.82, 0.79, 0.76)):
+               scales=(1.0, 0.97, 0.94, 0.91, 0.88, 0.85, 0.82, 0.79, 0.76, 0.73, 0.70)):
     """
     用 Chromium 渲染 A4 PDF；自动收缩 scale 直到单页。
     返回实际使用的 scale。

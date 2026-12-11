@@ -98,7 +98,8 @@
 {% endfor %}
 
 {% if tips %}
-  <div class="panel">
+  {% set ex_n = exercises|length %}
+  <div class="panel"{% if ex_n % 2 == 0 %} style="grid-column:1 / -1"{% endif %}>
     <h3>{{ tips_title }}</h3>
     <ul>
       {% for t in tips %}<li>{{ t }}</li>{% endfor %}
