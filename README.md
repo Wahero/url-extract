@@ -16,11 +16,11 @@
 
 <sub align="center">头图为内置 SMIL 动效的 SVG（无 JS、无外部依赖）。若你的浏览器/GitHub 未播放动画，会静态显示，构图不受影响；静态版见 <a href="assets/url-extract-banner.png">PNG</a>。</sub>
 
-[![Tests](https://img.shields.io/badge/tests-239%20passed-brightgreen)](tests/)
+[![Tests](https://img.shields.io/badge/tests-256%20passed-brightgreen)](tests/)
 [![Python](https://img.shields.io/badge/python-3.10%2B-blue)](pyproject.toml)
 [![CI](https://github.com/Wahero/url-extract/actions/workflows/test.yml/badge.svg)](.github/workflows/test.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
-[![Version](https://img.shields.io/badge/version-2.7.0-blue)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.8.0-blue)](CHANGELOG.md)
 
 **[简体中文](#-简体中文) · [English](#-english)**
 
@@ -117,6 +117,76 @@
 
 > **精简 ≠ 摘要。** `--concise` 只做**结构裁剪**（去掉概览表、评论、参考资料），**不删改一个字的内容**，也不做任何 AI 概括。字幕有多长，精简版就有多长。
 
+### 🃏 教学视频？顺手给你印一张能贴墙上的卡片
+
+以前你丢一个健身、康复、训练类的视频链接进来，拿到的是一篇**文字总结**——读是读完了，
+但真想照着练的时候，还得自己回想"那个动作到底做几组来着"。
+
+从 v2.8 开始多了一个选项：**顺手给你印一张卡片。**
+
+A4 一页，横向排开几个动作，每个动作配一张**从视频里截出来的真实画面**、一条醒目的剂量
+（"30–60 秒 × 3 组"）、几句"怎么做"的要点，右下角还有一块"执行要点 & 进度"。
+打印出来贴墙上，或者塞进手机备忘录，练的时候瞄一眼就行。
+
+#### 什么时候才会出现这张卡片？
+
+不是所有视频都配得上卡片，所以流程是**先判断，再问一句**：
+
+1. 脚本先读一遍转写文本，看有没有**剂量**（`20–40 秒`、`× 3 组`、`每周 2–3 次`）
+   和**教学**（`动作`、`保持`、`发力`、`要领`）这两类特征。
+2. 两边都不够 → 判定为**普通内容**，不出卡片，你拿到的还是老样子的精华文档。
+3. 两边都够 → 判定为**教学题材**，但**不会自己闷头做**——助手会先问你一句：
+   「这篇带剂量，要不要顺便来张训练卡？」你说要才做，你说不要就当没这回事。
+
+> 为什么多这一问？因为卡片是额外产物，要抽帧、要修图，耗时耗力。不是人人都要，
+> 先问一句反而更礼貌。
+
+#### 卡片上那些截图，水印怎么处理？
+
+从视频里截出来的画面，上头通常压着平台 logo 和一圈斜着的半透明水印字。
+卡片是给自己看的，所以这些得抹掉。做法分三层：
+
+| 麻烦 | 怎么办（大白话） |
+|---|---|
+| 右上角的平台 logo | **同一个位置每帧都不动** → 把多帧摆在一起比一比，那个"每帧都一模一样"的地方就是 logo，直接抹平 |
+| 斜着的半透明水印 | 把画面**转个角度**让字变正 → OCR 认字 → 认出是水印就转回原位抹掉（认字用了模糊匹配，`GYMLONE` 也能认成 `GYMZONE`） |
+| 抹完还有残影 | 手工补：把残影的坐标框出来再抹一次（`--wm-rect "帧号:x0,y0,x1,y1"`） |
+
+补图用的是 `cv2.inpaint`（类似修图软件里的"内容填充"），把字迹那块的像素按周围颜色补平。
+
+**一句实话**：半透明水印不一定一次就抹得干净，所以流程里硬性要求**生成完必须过一遍眼**
+（逐张看 `card_img/*.jpg`），漏的补个坐标框重来。这条不能省，否则卡片上会留痕。
+
+顺带说个容易踩的坑：判断"这是不是水印"**不能只看是不是大写英文**——不然视频自己的标题字
+（比如画面角上写着 `WALL SIT`）会被当成水印一起抹掉。所以只认你指定的关键字白名单。
+
+#### 版权和底线（这条是强制的）
+
+卡片页尾会自动盖上：
+
+> **使用声明：本训练卡仅供个人学习与私人参考使用，不得用于任何商业用途（不可商用）、不得转载、不得作为商业培训或产品素材。**
+
+同时保留原视频出处，以及"画面版权归原作者"的说明。
+
+说白了：**这是给你自己看的学习笔记，不是用来二次传播或者拿去卖的东西。**
+去水印只动平台叠加层，出处该留还留。
+
+#### 想自己用？
+
+```bash
+# 脚本会判定是不是「教学题材 + 有剂量」，结果写进结果 JSON 的 card 字段；
+# --card ask（默认）由 AI 助手用 ask_user 问你要不要做卡片
+python3 extract.py "https://www.bilibili.com/video/BVxxx/" --card
+
+# 你说"要"之后，助手整理卡片内容并调用：
+python3 -m url_extract.card_builder --video video.mp4 --content card_content.json \
+    --out ./train_card --keywords GYMZONE,bilibili
+# 产出：训练卡.pdf（A4 单页）+ card.html + card_img/*.jpg（已去水印）
+```
+
+需要的额外依赖（都可缺，缺了降级）：`opencv-python`、`playwright` + Chromium、`ffmpeg`、`tesseract`。
+完整参数表与内容 JSON 结构见 [SKILL.md](SKILL.md) 的「步骤 2.5：训练卡」。
+
 ### 接上知识库 / 存到本地
 
 | 你想怎么做 | 效果 |
@@ -209,6 +279,7 @@ python3 extract.py --self-test
 ### 声明
 
 - 当前版本为**学术测试版（Academic Preview）**，不建议用于生产环境或关键业务。
+- **训练卡产物**（`--card`）附「仅供个人学习与私人参考使用，不得用于任何商业用途（不可商用）」声明，页尾保留原视频出处与版权归属。
 - 抽取质量受原内容质量影响很大 —— 原视频本身水分多，抽出来也只能是"浓缩的水"。
 
 ---
@@ -311,6 +382,76 @@ The default output is the three-part structure above (overview + content + refer
 
 > **Concise ≠ summary.** `--concise` only **trims structure** (drops the overview table, comments, and references). It **does not rewrite or summarize a single word** of the content. The transcript is as long as it was.
 
+### 🃏 Teaching video? Get a printable card on the side
+
+You drop in a fitness, rehab, or training video and you get back a **written summary** — fine to read,
+but the moment you actually want to *follow along*, you're trying to remember "how many sets was that again?".
+
+Since v2.8 there's an option: **it can also print you a card.**
+
+One A4 page, the moves laid out side by side, each with a **real frame pulled from the video**, a bold dose
+("30–60 sec × 3 sets"), a few "how to do it" cues, and an "execution notes & progress" box in the corner.
+Print it, stick it on the wall, or drop it in your phone notes — glance at it while you train.
+
+#### When do you actually get a card?
+
+Not every video deserves a card, so the flow is **decide first, then ask once**:
+
+1. The script reads the transcript looking for **doses** (`20–40 sec`, `× 3 sets`, `2–3 times a week`)
+   and **teaching cues** (`move`, `hold`, `drive`, `key point`).
+2. Not enough of either → it's **ordinary content**, no card; you still get the usual digest.
+3. Enough of both → it's **teaching material**, but it **won't just quietly make one** — the assistant asks first:
+   "This one has real doses in it — want a printable training card too?" You say yes and it builds one; you say no and nothing happens.
+
+> Why the extra question? A card is a bonus artifact: it means pulling frames and retouching images, which takes time.
+> Not everyone wants it, so asking first is just polite.
+
+#### What about the watermarks on those screenshots?
+
+Frames pulled from a video usually carry a platform logo and a diagonal semi-transparent watermark across them.
+The card is for your own eyes, so those come off. Three layers:
+
+| The nuisance | How it gets handled (plain English) |
+|---|---|
+| Platform logo, top corner | **It never moves between frames** → line several frames up side by side, and whatever looks *identical every time* is the logo → flatten it out |
+| Diagonal translucent text | **Rotate the frame** until the text sits level → OCR reads it → if it's the watermark, rotate back and erase it (matching is fuzzy, so `GYMLONE` still reads as `GYMZONE`) |
+| Leftover ghosts | Patch by hand: box the ghost's coordinates and erase again (`--wm-rect "frame:x0,y0,x1,y1"`) |
+
+The cleanup uses `cv2.inpaint` (the same "content fill" you know from photo editors), painting over the text pixels using the surrounding color.
+
+**Honestly:** a translucent watermark doesn't always come off clean in one pass, so the workflow **requires a visual check**
+after generation (open every `card_img/*.jpg`), and any leftover gets patched with a coordinate box and a re-run. That step is not optional — otherwise the card ships with traces on it.
+
+One trap worth mentioning: deciding "is this a watermark?" **cannot rely on "is it uppercase?"** — otherwise the video's own title text
+(say `WALL SIT` printed in the corner) gets erased along with the watermark. Only your own keyword list counts.
+
+#### Copyright and the line you shouldn't cross (mandatory)
+
+Every card ends with a stamped notice:
+
+> **Notice: For personal study and private reference only. Not for any commercial use, not for redistribution, not as commercial training or product material.**
+
+The original video's source and a "footage belongs to the original creator" note are kept too.
+
+Plainly: **this is a study note for you — not something to re-share or sell.**
+The watermark removal only touches platform overlays; the attribution stays where it belongs.
+
+#### Want to drive it yourself?
+
+```bash
+# The script decides whether it's "teaching material with doses" and writes the verdict into
+# the result JSON's card field; with --card ask (the default) the assistant asks you via ask_user.
+python3 extract.py "https://www.bilibili.com/video/BVxxx/" --card
+
+# After you say yes, the assistant prepares the card content and runs:
+python3 -m url_extract.card_builder --video video.mp4 --content card_content.json \
+    --out ./train_card --keywords GYMZONE,bilibili
+# Output: 训练卡.pdf (single A4 page) + card.html + card_img/*.jpg (watermarks removed)
+```
+
+Extra dependencies (all optional, everything degrades gracefully): `opencv-python`, `playwright` + Chromium, `ffmpeg`, `tesseract`.
+The full flag list and the content JSON schema live in [SKILL.md](SKILL.md) under "Step 2.5: Training Card".
+
 ### Connect a knowledge base / save locally
 
 | What you want | How |
@@ -404,6 +545,7 @@ In one sentence: **this is a great time-saving tool, not a replacement for the o
 
 - The current version is an **Academic Preview** — not recommended for production or business-critical use.
 - Output quality depends heavily on the source material — squeeze watery content and you get concentrated water.
+- **Training cards** (`--card`) carry a "personal study and private reference only, not for commercial use" notice, and keep the original video's source and copyright attribution in the footer.
 
 ---
 

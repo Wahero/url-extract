@@ -172,6 +172,74 @@ apple-speech transcribe --language zh-CN
 - defuddle 已一步提取完整正文（`content_markdown` 字段）
 - 无需额外补充
 
+### 步骤 2.5：训练卡（Teaching Card）— 教学题材专用
+
+> 启用参数：`--card [ask|auto|off]`（默认 off）。用 `--card`（等价 `--card ask`）启用。
+
+**判定**：脚本会扫描转写文本，命中「剂量片段 + 教学特征词」时判定为**教学题材且有剂量**，
+结果写进结果 JSON 的 `card` 字段：
+
+```json
+"card": {
+  "mode": "ask",
+  "eligible": true,
+  "dose_hits": 15,
+  "marker_hits": 9,
+  "evidence": ["剂量片段：20–40 秒、40–60 秒…", "教学特征词：动作、保持、发力…"],
+  "doses": [{"dose": "20–40 秒", "kind": "时长区间", "context": "…"}],
+  "personal_use_notice": "本训练卡仅供个人学习与私人参考使用，不得用于任何商业用途（不可商用）…"
+}
+```
+
+**必须询问用户**（`--card ask` 模式，agent 行为准则）：
+
+1. 若 `card.eligible == false` → 不询问，直接输出精华文档。
+2. 若 `card.eligible == true` → **用 `ask_user` 询问用户是否生成训练卡**，不要擅自生成。
+   问句示例：「这篇是教学题材且带剂量，是否额外生成一张可打印训练卡（附关键动作图）？」
+   选项：生成训练卡 / 只要精华文档。
+3. 用户同意后按下面「构建流程」执行；用户拒绝则正常输出精华文档。
+
+**构建流程**（agent 负责判断动作与剂量，脚本负责抽帧与排版）：
+
+```bash
+# 1) agent 整理卡片内容 JSON（动作名 / 目标 / 剂量 / 要点 / 关键帧时间点）
+python3 -m url_extract.card_builder --video /path/to/video.mp4 --content card_content.json \
+    --out ./train_card --source-url "https://…" --keywords GYMZONE,bilibili \
+    --hero-frame 12
+# 产出：train_card/训练卡.pdf（A4 单页）+ card.html + card_img/*.jpg
+```
+
+content JSON 结构：
+
+```json
+{
+  "title": "肌腱训练", "title_accent": "卡",
+  "subtitle": "5 个动作 · 零器械 · 总计约 5 分钟",
+  "badges": [{"text": "每周 2–3 次"}],
+  "hero_quote": "…", "hero_note": "…", "hero_frame": 12,
+  "exercises": [{
+    "name": "单杠悬垂", "en": "DEAD HANG", "goal": "上肢拉力链",
+    "dose": "20–40 秒 × 2 组　组间休息 1 分钟",
+    "points": ["要点一", "要点二"], "advance": "进阶：加重而不是加时间",
+    "frame": 96
+  }],
+  "tips": ["…"], "tips_title": "执行要点",
+  "warn": "…", "source_lines": ["<b>来源</b>：…"]
+}
+```
+
+**截图去水印**（脚本自动 + agent 复核）：
+
+| 机制 | 说明 |
+|------|------|
+| 角标 logo | **跨帧一致性**检测：同一角落的叠加水印在所有帧位置固定（成对 IoU 高），场景内容则每帧不同 → 自动整块去除 |
+| 斜向文字水印 | **旋转扫描 OCR**：把画面按 −45°…45° 旋转，让斜字变水平再识别，命中后反变换回原图坐标去除；关键字支持模糊匹配（容错 OCR 误读） |
+| 模板匹配 | `--wm-template <图>` 提供水印素材，多角度匹配去除 |
+| 手动补框 | agent 目视复核后，用 `--wm-rect "x0,y0,x1,y1"` 补掉漏网水印（像素坐标，可重复）；也可写 `--wm-rect "帧号:x0,y0,x1,y1"` 只补指定帧 |
+
+**agent 必须目视复核**：生成后打开 `card_img/*.jpg` 逐张看一遍。
+残留水印用 `--wm-rect` 补框重跑；**画面里的视频自身字幕/标注（如 "WALL SIT"、体线标注）不能误删**。
+
 ### 步骤 3：生成 Markdown 文档
 
 直接调用 `extract.py` 末尾的 `_build_markdown_content(data, concise=False)` 即可（脚本本身已封装），或参照 `templates/` 下的来源模板。
@@ -214,6 +282,8 @@ apple-speech transcribe --language zh-CN
 9. **优先 defuddle**：一般网页和内容补充优先 defuddle 而非 WebFetch
 10. **文档尾部声明**：所有 MD 必须附学术测试版声明（即使字幕完整）
 11. **精简模式不豁免声明**：`--concise` 只省略「概览表 / 评论 / 参考资料」等章节，末尾「重要声明」必须保留
+12. **训练卡必附私人使用声明**：训练卡页尾必须包含「仅供个人学习与私人参考使用，不得用于任何商业用途（不可商用）、不得转载、不得作为商业培训或产品素材」声明，由 `card_builder.PERSONAL_USE_NOTICE` 统一注入；页尾同时保留原视频出处与版权归属
+13. **训练卡截图去水印**：训练卡内的画面截图必须去除平台/频道水印；去除后必须目视复核，漏网处用手动矩形补框；同时不得误删视频自身的字幕与教学标注
 
 ---
 
@@ -281,6 +351,24 @@ python3 extract.py "https://b23.tv/xxx" --output result.json
   - **跨平台**：装 `pip install openai-whisper`（自动 fallback）
   - **云端**：设 `GOOGLE_CLOUD_API_KEY` 环境变量（Google Cloud Speech-to-Text）
 
+## 训练卡功能依赖（v2.8.0 起，可选）
+
+仅在生成训练卡时需要：
+
+| 依赖 | 用途 | 缺失时 |
+|------|------|---------|
+| `opencv-python`（cv2） | 水印检测（笔画掩码、跨帧 IoU）+ `cv2.inpaint` 修复 | 无 cv2 时跳过自动去水印，仅按手动矩形擦除 |
+| `playwright` + Chromium | HTML → A4 PDF 渲染 | 无法生成 PDF，仅输出 card.html |
+| `ffmpeg` | 抽帧（整段顺序解码，避免 DASH 分片 seek 偏移） | 无法取帧 |
+| `tesseract`（eng） | 识别水平/斜向水印文字 | 仅保留角标 logo 检测与手动矩形 |
+
+安装：
+```bash
+pip install -i https://mirrors.aliyun.com/pypi/simple/ --trusted-host mirrors.aliyun.com opencv-python-headless
+pip install playwright && playwright install chromium
+apt-get install -y tesseract-ocr
+```
+
 ## ASR Backend 配置（v2.6.1 起跨平台兼容）
 
 设计原则——**全平台兼容是基础，apple-speech 是 Mac/iOS 检测到时的优选路径，不限制项目整体功能**。
@@ -328,8 +416,10 @@ url-extract/
 ├── SECURITY.md               # 安全策略与漏洞报告
 ├── COMMERCIAL.md             # 商业许可边界
 ├── REFACTOR_PROGRESS.md      # 2026-08-07 重构工作汇报
-├── url_extract/              # 套件本體（extract.py / ima_client.py / xhs_asr.py / templates/）
-│   └── templates/            # Markdown 模板（Jinja2，14 个 = 7 中文 + 7 英文）
+├── url_extract/              # 套件本體（extract.py / card_builder.py / ima_client.py / xhs_asr.py / templates/）
+│   ├── card_builder.py       # 訓練卡構建器 v1.0（題材判定 / 去浮水印 / A4 PDF）
+│   └── templates/            # Markdown 模板（Jinja2，14 个 = 7 中文 + 7 英文）+ 訓練卡模板
+│       ├── train_card.html.j2 # 訓練卡模板（含私人使用 / 不可商用聲明）
 │       ├── bilibili.md.j2 / bilibili_en.md.j2
 │       ├── github.md.j2 / github_en.md.j2
 │       ├── webpage.md.j2 / webpage_en.md.j2
@@ -343,7 +433,7 @@ url-extract/
 ├── tools/ima_setup.py        # IMA 凭证引导
 ├── pyproject.toml            # Python 包元数据
 ├── requirements.txt          # 依赖清单
-├── tests/                    # 239 个单元测试
+├── tests/                    # 256 个单元测试
 │   ├── test_bilibili_cookie_retry.py   (24 用例)
 │   ├── test_new_sources.py             (43 用例，含 XHS v2.6 16 个)
 │   ├── test_ima_client.py              (7 用例)
@@ -354,6 +444,7 @@ url-extract/
 │   ├── test_refactor_13.py             (12 用例)
 │   ├── test_templates.py               (10 用例)
 │   ├── test_concise_mode.py            (20 用例，精简模式 zh + en)
+│   ├── test_card_builder.py             (17 用例，訓練卡題材判定 / 去浮水印 / 聲明注入)
 │   ├── test_a2_hardening.py / test_security_ssrf.py
 │   └── fixtures/
 └── .github/workflows/test.yml   # GitHub Actions CI（pytest 3.10/3.11/3.12）
@@ -361,7 +452,7 @@ url-extract/
 
 ## 测试与 CI
 
-- **239 个测试**覆盖：B 站风控 / 新来源（含 XHS v2.6 视频抽取）/ IMA 重试 / COS SDK ETag / 模板渲染 / URL 验证 / defuddle 修复 / **精简模式（--concise，zh + en）** / SSRF 硬化
+- **256 个测试**覆盖：B 站风控 / 新来源（含 XHS v2.6 视频抽取）/ IMA 重试 / COS SDK ETag / 模板渲染 / URL 验证 / defuddle 修复 / **精简模式（--concise，zh + en）** / SSRF 硬化 / **訓練卡（--card：題材判定 / 去浮水印 / 聲明注入）**
 - **CI**: GitHub Actions 跑 pytest 矩阵（Python 3.10 / 3.11 / 3.12）
 - **本地跑测试**：
   ```bash

@@ -1,6 +1,6 @@
 [project]
 name = "url-extract"
-version = "2.7.0"
+version = "2.8.0"
 description = "通用内容精华抽取 — 把 B 站视频、GitHub 仓库、一般网页、微视链接变成结构化 Markdown，可选上传到 IMA 知识库"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -24,6 +24,8 @@ dev = [
 media = ["yt-dlp>=2024.1"]
 # 可选：本地语音识别（Windows / Linux 启用小红书视频完整转写需要）
 asr = ["openai-whisper"]
+# 可选：训练卡（去水印抽帧 + A4 PDF 渲染）
+card = ["opencv-python>=4.8", "pillow>=10.0", "playwright>=1.40"]
 
 [project.scripts]
 url-extract = "url_extract.extract:main"

@@ -1,0 +1,680 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+card_builder.py — 教学题材精华 → 可打印训练卡（Teaching Card Builder）
+
+url-extract v2.7.0 配套模块。
+
+能力：
+1. detect_card_candidate()   判断文本是否属于「教学题材 + 有剂量」→ 是否询问用户生成训练卡
+2. remove_watermarks_batch()  去除画面水印（角标 logo / 斜向文字水印 / 模板 / 手动矩形）
+3. build_card()               组装 HTML → 渲染 A4 单页 PDF（附「私人使用，不可商用」声明）
+
+命令行：
+    python3 card_builder.py --video V.mp4 --transcript T.json --out DIR \
+        --title "标题" --source-url "https://..." --frames 96,270,328
+
+约束：
+- 训练卡仅供个人学习使用，禁止商用（PERSONAL_USE_NOTICE 统一注入页尾）
+- 去水印只处理平台/频道叠加层；页尾仍保留原视频出处与版权归属
+"""
+import argparse
+import difflib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+CARD_VERSION = '1.0.0'
+
+# ------------------------------------------------------------------
+# 声明文案
+# ------------------------------------------------------------------
+PERSONAL_USE_NOTICE = (
+    "本训练卡仅供个人学习与私人参考使用，不得用于任何商业用途（不可商用）、"
+    "不得转载、不得作为商业培训或产品素材。"
+)
+COPYRIGHT_NOTICE = (
+    "图中画面版权归原作者及原发布平台所有；本卡片为个人学习用途的衍生整理，完整出处见页尾。"
+)
+
+# ------------------------------------------------------------------
+# 题材检测：教学 + 剂量
+# ------------------------------------------------------------------
+DOSAGE_PATTERNS = [
+    (r'\d+\s*[-–—~～到至]\s*\d+\s*秒', '时长区间'),
+    (r'\d+\s*[×xX*]\s*\d+\s*组', '组数×组'),
+    (r'\d+\s*[-–—~～到至]\s*\d+\s*次', '次数区间'),
+    (r'每(?:天|周)\s*\d+\s*次', '训练频率'),
+    (r'\d+\s*秒', '秒数'),
+    (r'\d+\s*次', '次数'),
+    (r'\d+\s*组', '组数'),
+    (r'\d+\s*分钟', '分钟'),
+    (r'\d+\s*周', '周期'),
+    (r'\d+\s*[-–—~～到至]\s*\d+\s*组', '组数区间'),
+]
+TEACHING_MARKERS = [
+    '动作', '姿势', '要领', '示范', '教学', '练习', '训练', '步骤', '技巧',
+    '教练', '保持', '发力', '呼吸', '热身', '拉伸', '康复', '组间', '进阶',
+    '正确做法', '注意', '要点',
+]
+NEGATIVE_MARKERS = [
+    '新闻', '发布会', '财报', '赛事结果', '小说', '音乐', 'MV', '直播回放',
+    '广告', '优惠', '折扣', '开箱', 'vlog', 'VLOG',
+]
+
+CORNERS = {
+    'TR': (0.70, 0.00, 0.30, 0.14),
+    'TL': (0.00, 0.00, 0.30, 0.14),
+    'BR': (0.70, 0.86, 0.30, 0.14),
+    'BL': (0.00, 0.86, 0.30, 0.14),
+}
+
+
+def extract_dose_mentions(text: str, limit: int = 24) -> list:
+    """抽取剂量片段（xx秒 × x组 / 每周x次 …）。"""
+    if not text:
+        return []
+    found, seen = [], set()
+    for pat, kind in DOSAGE_PATTERNS:
+        for m in re.finditer(pat, text):
+            key = m.group(0).strip()
+            if key in seen:
+                continue
+            seen.add(key)
+            found.append({
+                'dose': key,
+                'kind': kind,
+                'context': text[max(0, m.start() - 14):m.end() + 14].replace('\n', ' ').strip(),
+            })
+            if len(found) >= limit:
+                return found
+    return found
+
+
+def detect_card_candidate(text: str, min_dose: int = 3, min_marker: int = 3) -> dict:
+    """
+    判断文本是否属于「教学题材 + 有剂量」→ 应询问用户是否生成训练卡。
+    """
+    text = text or ''
+    doses = extract_dose_mentions(text)
+    dose_hits = len({d['dose'] for d in doses})
+    markers = [m for m in TEACHING_MARKERS if m in text]
+    negative = [n for n in NEGATIVE_MARKERS if n in text]
+    eligible = dose_hits >= min_dose and len(markers) >= min_marker and not negative
+    evidence = []
+    if doses:
+        evidence.append('剂量片段：' + '、'.join(sorted({d['dose'] for d in doses})[:6]))
+    if markers:
+        evidence.append('教学特征词：' + '、'.join(markers[:6]))
+    if negative:
+        evidence.append('非教学信号：' + '、'.join(negative[:3]))
+    return {
+        'eligible': eligible,
+        'dose_hits': dose_hits,
+        'marker_hits': len(markers),
+        'negative_hits': negative,
+        'doses': doses,
+        'evidence': evidence,
+    }
+
+
+# ------------------------------------------------------------------
+# 水印检测与去除
+# ------------------------------------------------------------------
+def _have_cv2():
+    try:
+        import cv2  # noqa
+        return True
+    except Exception:
+        return False
+
+
+def _ocr_tsv(img_path: str, lang: str = 'eng', psm: int = 11, conf_min: float = 20.0) -> list:
+    """跑 tesseract TSV，返回 [(text, x, y, w, h, conf)]。"""
+    if not shutil.which('tesseract'):
+        return []
+    try:
+        r = subprocess.run(
+            ['tesseract', img_path, 'stdout', '-l', lang, '--psm', str(psm), 'tsv'],
+            capture_output=True, text=True, timeout=120)
+    except Exception:
+        return []
+    out = []
+    for line in r.stdout.split('\n')[1:]:
+        p = line.split('\t')
+        if len(p) < 12:
+            continue
+        txt = p[11].strip()
+        if not txt:
+            continue
+        try:
+            conf = float(p[10])
+        except ValueError:
+            continue
+        if conf < conf_min:
+            continue
+        out.append((txt, int(p[6]), int(p[7]), int(p[8]), int(p[9]), round(conf, 1)))
+    return out
+
+
+def _match_keyword(text: str, keywords, ratio: float = 0.62) -> bool:
+    """关键字匹配：先子串，再模糊（容忍 OCR 误读，如 GYMLONE vs GYMZONE）。"""
+    up = text.upper()
+    for k in keywords:
+        kk = str(k).upper()
+        if not kk:
+            continue
+        if kk in up:
+            return True
+        if len(kk) >= 4 and difflib.SequenceMatcher(None, up, kk).ratio() >= ratio:
+            return True
+    return False
+
+
+def _stroke_mask(region):
+    """区域内「小而亮」的笔画掩码（平台角标 logo 的典型特征）。"""
+    import cv2
+    import numpy as np
+    if region.size == 0:
+        return None
+    g = cv2.cvtColor(region, cv2.COLOR_BGR2GRAY)
+    med = cv2.medianBlur(g, 9)
+    resp = g.astype(np.int16) - med.astype(np.int16)
+    m = ((resp > 30) & (resp < 250)).astype(np.uint8)
+    return cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((2, 2), np.uint8))
+
+
+def detect_static_corner_logos(frames, iou_thr: float = 0.25, min_px: int = 120):
+    """
+    跨帧一致性检测角标 logo：同一角落的叠加水印在所有帧位置一致，
+    而场景内容每帧都不同。用平均成对 IoU 区分。
+
+    返回 [(corner_name, (cx, cy, cw, ch))]，坐标为 0-1 相对值。
+    """
+    import numpy as np
+    if len(frames) < 2:
+        return []
+    h, w = frames[0].shape[:2]
+    found = []
+    for label, (cx, cy, cw, ch) in CORNERS.items():
+        masks = []
+        for img in frames:
+            reg = img[int(cy * h):int((cy + ch) * h), int(cx * w):int((cx + cw) * w)]
+            m = _stroke_mask(reg)
+            if m is None:
+                return []
+            masks.append(m)
+        counts = [int(m.sum()) for m in masks]
+        if min(counts) < min_px:
+            continue
+        ious = []
+        for i in range(len(masks)):
+            for j in range(i + 1, len(masks)):
+                a, b = masks[i], masks[j]
+                inter = np.logical_and(a, b).sum()
+                union = np.logical_or(a, b).sum()
+                ious.append(inter / union if union else 0.0)
+        mean_iou = float(np.mean(ious)) if ious else 0.0
+        if mean_iou >= iou_thr:
+            found.append((label, (cx, cy, cw, ch), round(mean_iou, 3)))
+    return found
+
+
+def _rotated_ocr_hits(bgr, keywords, angles, upscale: int = 2):
+    """旋转扫描 OCR：把画面旋转让斜向水印变成水平文字再识别，命中后反变换回原图坐标。"""
+    import cv2
+    import numpy as np
+    h, w = bgr.shape[:2]
+    hits = []
+    for ang in angles:
+        M = cv2.getRotationMatrix2D((w / 2.0, h / 2.0), ang, 1.0)
+        rot = cv2.warpAffine(bgr, M, (w, h), flags=cv2.INTER_CUBIC)
+        if upscale != 1:
+            rot = cv2.resize(rot, None, fx=upscale, fy=upscale, interpolation=cv2.INTER_CUBIC)
+        tmp = tempfile.NamedTemporaryFile(suffix='.png', delete=False)
+        tmp.close()
+        cv2.imwrite(tmp.name, rot)
+        try:
+            words = _ocr_tsv(tmp.name)
+        finally:
+            try:
+                os.remove(tmp.name)
+            except OSError:
+                pass
+        if not words:
+            continue
+        Mi = cv2.invertAffineTransform(M)
+        for (txt, x, y, ww, hh, conf) in words:
+            if not _match_keyword(txt, keywords):
+                continue
+            x, y, ww, hh = x / upscale, y / upscale, ww / upscale, hh / upscale
+            pts = np.array([[x, y], [x + ww, y], [x + ww, y + hh], [x, y + hh]], dtype='float32')
+            back = cv2.transform(pts.reshape(-1, 1, 2), Mi).reshape(-1, 2)
+            x0 = int(max(0, back[:, 0].min()))
+            y0 = int(max(0, back[:, 1].min()))
+            x1 = int(min(w, back[:, 0].max()))
+            y1 = int(min(h, back[:, 1].max()))
+            if x1 - x0 < 6 or y1 - y0 < 6:
+                continue
+            hits.append({'box': [x0, y0, x1 - x0, y1 - y0], 'text': txt,
+                         'conf': conf, 'via': 'rot-ocr'})
+    return hits
+
+
+def detect_watermark_boxes(bgr, keywords=(), sweep: bool = True, template_path: str = '',
+                            angles=(-45, -35, -25, -15, 15, 25, 35, 45)):
+    """单帧水印检测：关键字 OCR + 旋转扫描 + 模板匹配。"""
+    import cv2
+    import numpy as np
+    h, w = bgr.shape[:2]
+    boxes = []
+    tmp = tempfile.NamedTemporaryFile(suffix='.png', delete=False)
+    tmp.close()
+    up = cv2.resize(bgr, None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
+    cv2.imwrite(tmp.name, up)
+    try:
+        words = _ocr_tsv(tmp.name)
+    finally:
+        try:
+            os.remove(tmp.name)
+        except OSError:
+            pass
+    for (txt, x, y, ww, hh, conf) in words:
+        if not _match_keyword(txt, keywords):
+            continue
+        boxes.append({'box': [x // 2, y // 2, ww // 2, hh // 2], 'text': txt,
+                      'conf': conf, 'via': 'ocr'})
+    if sweep and keywords:
+        boxes += _rotated_ocr_hits(bgr, keywords, angles)
+    if template_path and os.path.exists(template_path):
+        tmpl = cv2.imread(template_path)
+        if tmpl is not None:
+            g = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+            for ang in angles + (0,):
+                M = cv2.getRotationMatrix2D((tmpl.shape[1] / 2.0, tmpl.shape[0] / 2.0), ang, 1.0)
+                t = cv2.warpAffine(tmpl, M, (tmpl.shape[1], tmpl.shape[0]), flags=cv2.INTER_CUBIC)
+                if t.shape[0] >= g.shape[0] or t.shape[1] >= g.shape[1]:
+                    continue
+                res = cv2.matchTemplate(g, cv2.cvtColor(t, cv2.COLOR_BGR2GRAY),
+                                        cv2.TM_CCOEFF_NORMED)
+                ys, xs = np.where(res > 0.62)
+                for x, y in zip(xs, ys):
+                    boxes.append({'box': [int(x), int(y), int(t.shape[1]), int(t.shape[0])],
+                                  'text': 'template', 'conf': round(float(res[y, x]), 2),
+                                  'via': 'template'})
+    return _merge_boxes(boxes)
+
+
+def _merge_boxes(hits, pad: int = 3, iou_thr: float = 0.25):
+    out = []
+    for hit in hits:
+        x, y, w, h = hit['box']
+        x0, y0 = max(0, x - pad), max(0, y - pad)
+        x1, y1 = x + w + pad, y + h + pad
+        merged = False
+        for o in out:
+            ox0, oy0, ox1, oy1 = o['box']
+            ix = max(0, min(x1, ox1) - max(x0, ox0))
+            iy = max(0, min(y1, oy1) - max(y0, oy0))
+            inter = ix * iy
+            union = (x1 - x0) * (y1 - y0) + (ox1 - ox0) * (oy1 - oy0) - inter
+            if union > 0 and inter / union > iou_thr:
+                merged = True
+                break
+        if not merged:
+            out.append({'box': [x0, y0, x1 - x0, y1 - y0], 'text': hit.get('text', ''),
+                        'via': hit.get('via', ''), 'conf': hit.get('conf', 0)})
+    return out
+
+
+def _inpaint(bgr, boxes, radius: int = 5):
+    import cv2
+    import numpy as np
+    if not boxes:
+        return bgr, []
+    h, w = bgr.shape[:2]
+    mask = np.zeros((h, w), dtype=np.uint8)
+    for (x, y, bw, bh) in boxes:
+        x0, y0 = max(0, int(x)), max(0, int(y))
+        x1, y1 = min(w, int(x + bw)), min(h, int(y + bh))
+        if x1 > x0 and y1 > y0:
+            mask[y0:y1, x0:x1] = 255
+    if not _have_cv2():
+        return bgr, []
+    return cv2.inpaint(bgr, mask, radius, cv2.INPAINT_TELEA), boxes
+
+
+def remove_watermarks_batch(frames, keywords=(), sweep: bool = True, rects=(),
+                             template_path: str = '', static_corner: bool = True):
+    """
+    批量去水印。
+
+    frames: [BGR ndarray]
+    rects : [(x0,y0,x1,y1)] 像素坐标手动框（agent 目视补的漏网水印）
+    返回 (clean_frames, report)
+    """
+    report = {'corner_logos': [], 'per_frame': [], 'keywords': list(keywords)}
+    if not frames:
+        return frames, report
+    h, w = frames[0].shape[:2]
+    corner_boxes = []
+    if static_corner:
+        for label, (cx, cy, cw, ch), iou in detect_static_corner_logos(frames):
+            corner_boxes.append([int(cx * w), int(cy * h), int(cw * w), int(ch * h)])
+            report['corner_logos'].append({'corner': label, 'iou': iou})
+    clean_frames = []
+    for idx, bgr in enumerate(frames):
+        boxes = list(corner_boxes)
+        hits = detect_watermark_boxes(bgr, keywords=keywords, sweep=sweep,
+                                      template_path=template_path)
+        boxes += [tuple(h['box']) for h in hits]
+        # rects 可以是 list（所有帧通用）或 dict {帧序号: [rect, ...]}（逐帧指定）
+        if isinstance(rects, dict):
+            per_frame = rects.get(idx, []) or []
+        else:
+            per_frame = rects or []
+        for r in per_frame:
+            if len(r) == 4:
+                boxes.append(tuple(int(v) for v in r))
+        clean, used = _inpaint(bgr, boxes)
+        clean_frames.append(clean)
+        report['per_frame'].append({'index': idx, 'removed': len(used),
+                                    'boxes': [[int(v) for v in b] for b in used]})
+    return clean_frames, report
+
+
+def crop_subtitle_band(bgr, keep_ratio: float = 0.84):
+    """裁掉底部烧录字幕带。"""
+    h, w = bgr.shape[:2]
+    new_h = int(h * keep_ratio)
+    return bgr[:new_h, :], new_h
+
+
+# ------------------------------------------------------------------
+# 视频取帧
+# ------------------------------------------------------------------
+def sample_frames(video_path: str, fps: float = 1.0):
+    """解码视频为逐秒帧，返回 [(timestamp_sec, bgr)]。整段顺序解码，避免分片 seek 偏移。"""
+    import cv2
+    tmpdir = tempfile.mkdtemp(prefix='cardframes_')
+    try:
+        cmd = ['ffmpeg', '-y', '-i', video_path, '-vf', 'fps=%s' % fps, '-q:v', '3',
+               os.path.join(tmpdir, 'f_%05d.jpg')]
+        subprocess.run(cmd, capture_output=True, timeout=1800)
+        files = sorted(os.listdir(tmpdir))
+        out = []
+        for i, fn in enumerate(files):
+            path = os.path.join(tmpdir, fn)
+            img = cv2.imread(path)
+            if img is None:
+                continue
+            out.append((round(i / fps, 3), img))
+        return out
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+def select_frames(frames, count: int = 5, min_gap: float = 8.0):
+    """
+    按运动能量挑选动作关键帧（演示中的画面变化大，讲解画面变化小）。
+    frames: [(ts, bgr)]；返回 [(ts, bgr)]，时间上至少间隔 min_gap 秒。
+    """
+    import cv2
+    import numpy as np
+    if len(frames) < 2:
+        return list(frames)
+    greys = []
+    for _, img in frames:
+        small = img[::6, ::6]
+        greys.append(cv2.cvtColor(small, cv2.COLOR_BGR2GRAY).astype(np.int16))
+    energy = []
+    for i in range(1, len(frames)):
+        diff = np.abs(greys[i] - greys[i - 1]).mean()
+        energy.append((float(diff), frames[i][0], frames[i][1]))
+    energy.sort(key=lambda t: -t[0])
+    picked = []
+    for sc, ts, img in energy:
+        if all(abs(ts - p[0]) >= min_gap for p in picked):
+            picked.append((ts, img))
+        if len(picked) >= count:
+            break
+    picked.sort(key=lambda t: t[0])
+    return picked
+
+
+# ------------------------------------------------------------------
+# HTML / PDF 渲染
+# ------------------------------------------------------------------
+def render_card_html(context: dict, template_dir: str = None) -> str:
+    import jinja2
+    if template_dir is None:
+        template_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'templates')
+    env = jinja2.Environment(loader=jinja2.FileSystemLoader(template_dir),
+                             trim_blocks=True, lstrip_blocks=True)
+    tpl = env.get_template('train_card.html.j2')
+    ctx = dict(context)
+    ctx.setdefault('personal_use_notice', PERSONAL_USE_NOTICE)
+    ctx.setdefault('copyright_notice', COPYRIGHT_NOTICE)
+    ctx.setdefault('version', CARD_VERSION)
+    ctx.setdefault('badges', [])
+    ctx.setdefault('exercises', [])
+    ctx.setdefault('tips', [])
+    ctx.setdefault('source_lines', [])
+    return tpl.render(**ctx)
+
+
+def render_pdf(html_path: str, pdf_path: str,
+               scales=(1.0, 0.97, 0.94, 0.91, 0.88, 0.85, 0.82, 0.79, 0.76)):
+    """
+    用 Chromium 渲染 A4 PDF；自动收缩 scale 直到单页。
+    返回实际使用的 scale。
+    """
+    import asyncio
+    from playwright.async_api import async_playwright
+    try:
+        from pypdf import PdfReader
+    except Exception:
+        PdfReader = None
+
+    async def _run():
+        async with async_playwright() as p:
+            browser = await p.chromium.launch(headless=True, args=['--no-sandbox'])
+            page = await browser.new_page(viewport={'width': 794, 'height': 1123})
+            await page.goto('file://' + os.path.abspath(html_path), wait_until='networkidle')
+            await page.wait_for_timeout(600)
+            for sc in scales:
+                await page.pdf(path=pdf_path, print_background=True,
+                               prefer_css_page_size=True, scale=sc)
+                if PdfReader is None:
+                    await browser.close()
+                    return sc
+                pages = len(PdfReader(pdf_path).pages)
+                if pages <= 1:
+                    await browser.close()
+                    return sc
+            await browser.close()
+            return scales[-1]
+
+    return asyncio.run(_run())
+
+
+# ------------------------------------------------------------------
+# 构建训练卡
+# ------------------------------------------------------------------
+def build_card(video_path: str, content: dict, out_dir: str, source_url: str = '',
+               keywords=(), wm_rects=(), template_path: str = '',
+               remove_wm: bool = True, subtitle_ratio: float = 0.84,
+               hero_frame=None, max_frames: int = 1200):
+    """
+    构建训练卡：抽帧 → 去水印 → HTML → A4 单页 PDF。
+
+    content: {
+        'title','subtitle','title_accent','badges','tips','tips_title','warn',
+        'hero_quote','hero_note','source_lines',
+        'exercises': [{'name','en','goal','dose','points','advance','frame'(秒)}]
+    }
+    返回 dict：pdf/html/图片路径 + 去水印报告
+    """
+    import cv2
+    os.makedirs(out_dir, exist_ok=True)
+    img_dir = os.path.join(out_dir, 'card_img')
+    os.makedirs(img_dir, exist_ok=True)
+
+    exercises = list(content.get('exercises') or [])
+    wanted = []
+    for ex in exercises:
+        f = ex.get('frame')
+        if f is not None:
+            wanted.append(float(f))
+    hero_ts = float(hero_frame) if hero_frame is not None else None
+
+    need = sorted(set(wanted + ([hero_ts] if hero_ts is not None else [])))
+    frames_by_ts = {}
+    if need:
+        sampled = sample_frames(video_path, fps=1.0)
+        if sampled:
+            times = [t for t, _ in sampled]
+            for target in need:
+                idx = min(range(len(times)), key=lambda i: abs(times[i] - target))
+                frames_by_ts[round(target, 3)] = sampled[idx][1]
+            del sampled
+
+    # 裁字幕带
+    ordered = [frames_by_ts[ts] for ts in sorted(frames_by_ts)]
+    clean_list = []
+    for img in ordered:
+        cropped, _ = crop_subtitle_band(img, subtitle_ratio)
+        clean_list.append(cropped)
+
+    report = {'removed': 0, 'corner_logos': [], 'per_frame': []}
+    if remove_wm and clean_list:
+        import numpy as np
+        bgr_list = [cv2.cvtColor(im, cv2.COLOR_RGB2BGR) for im in clean_list]
+        cleaned, report = remove_watermarks_batch(bgr_list, keywords=keywords,
+                                                   sweep=True, rects=wm_rects,
+                                                   template_path=template_path)
+        clean_list = [cv2.cvtColor(im, cv2.COLOR_BGR2RGB) for im in cleaned]
+    else:
+        report = {'removed': 0, 'corner_logos': [], 'per_frame': [], 'skipped': True}
+
+    ts_list = sorted(frames_by_ts.keys())
+    path_by_ts = {}
+    for ts, img in zip(ts_list, clean_list):
+        fn = os.path.join(img_dir, 'frame_%03d.jpg' % int(round(ts)))
+        cv2.imwrite(fn, cv2.cvtColor(img, cv2.COLOR_RGB2BGR), [int(cv2.IMWRITE_JPEG_QUALITY), 92])
+        path_by_ts[ts] = os.path.basename(fn)
+
+    ctx_ex = []
+    for ex in exercises:
+        f = ex.get('frame')
+        e = dict(ex)
+        if f is not None:
+            key = round(float(f), 3)
+            e['image'] = 'card_img/' + path_by_ts.get(key, '')
+        ctx_ex.append(e)
+
+    hero_name = ''
+    if hero_ts is not None and round(hero_ts, 3) in path_by_ts:
+        hero_name = 'card_img/' + path_by_ts[round(hero_ts, 3)]
+
+    ctx = {
+        'title': content.get('title', '训练卡'),
+        'title_accent': content.get('title_accent', ''),
+        'subtitle': content.get('subtitle', ''),
+        'badges': content.get('badges', []),
+        'hero_image': hero_name,
+        'hero_quote': content.get('hero_quote', ''),
+        'hero_note': content.get('hero_note', ''),
+        'exercises': ctx_ex,
+        'tips': content.get('tips', []),
+        'tips_title': content.get('tips_title', '执行要点'),
+        'warn': content.get('warn', ''),
+        'source_lines': content.get('source_lines', []),
+        'personal_use_notice': PERSONAL_USE_NOTICE,
+        'copyright_notice': COPYRIGHT_NOTICE,
+    }
+    html = render_card_html(ctx)
+    html_path = os.path.join(out_dir, 'card.html')
+    with open(html_path, 'w', encoding='utf-8') as f:
+        f.write(html)
+    pdf_path = os.path.join(out_dir, content.get('pdf_name', '训练卡.pdf'))
+    scale = render_pdf(html_path, pdf_path)
+    return {
+        'pdf': pdf_path,
+        'html': html_path,
+        'images': os.path.join(out_dir, 'card_img'),
+        'watermark_report': report,
+        'pdf_scale': scale,
+        'personal_use_notice': PERSONAL_USE_NOTICE,
+    }
+
+
+# ------------------------------------------------------------------
+# CLI
+# ------------------------------------------------------------------
+def main():
+    ap = argparse.ArgumentParser(description='训练卡构建器（教学题材精华 → 可打印训练卡）')
+    ap.add_argument('--video', required=True, help='本地视频文件（抽帧用）')
+    ap.add_argument('--content', required=True, help='卡片内容 JSON（动作/剂量/要点）')
+    ap.add_argument('--out', required=True, help='输出目录')
+    ap.add_argument('--source-url', default='', help='原始链接（写入页尾出处）')
+    ap.add_argument('--keywords', default='', help='水印关键字，逗号分隔（如 GYMZONE,bilibili）')
+    ap.add_argument('--wm-rect', default='', help='手动水印框 x0,y0,x1,y1（像素，逗号分隔，可重复）')
+    ap.add_argument('--wm-template', default='', help='水印模板图（多角度匹配）')
+    ap.add_argument('--no-watermark', action='store_true', help='不去水印')
+    ap.add_argument('--subtitle-ratio', type=float, default=0.84, help='保留画面高度比例（裁掉底部字幕带）')
+    ap.add_argument('--hero-frame', default='', help='横幅帧时间（秒）')
+    ap.add_argument('--detect-only', action='store_true', help='只做题材检测，不生成卡片')
+    args = ap.parse_args()
+
+    with open(args.content, encoding='utf-8') as f:
+        content = json.load(f)
+
+    if args.detect_only:
+        text = content.get('transcript') or content.get('text') or ''
+        cand = detect_card_candidate(text)
+        print(json.dumps(cand, ensure_ascii=False, indent=2))
+        return
+
+    rects = {}
+    for part in args.wm_rect.split(';'):
+        part = part.strip()
+        if not part:
+            continue
+        if ':' in part:
+            idx_s, _, coord_s = part.partition(':')
+            try:
+                idx = int(idx_s)
+            except ValueError:
+                continue
+            vals = [int(v) for v in coord_s.split(',')]
+            if len(vals) == 4:
+                rects.setdefault(idx, []).append(tuple(vals))
+        else:
+            vals = [int(v) for v in part.split(',')]
+            if len(vals) == 4:
+                rects.setdefault(-1, []).append(tuple(vals))
+    if -1 in rects:
+        common = rects.pop(-1)
+        for i in range(200):
+            rects.setdefault(i, []).extend(common)
+    keywords = [k.strip() for k in args.keywords.split(',') if k.strip()]
+
+    if args.source_url:
+        content.setdefault('source_lines', []).append('原始链接：' + args.source_url)
+
+    res = build_card(args.video, content, args.out, source_url=args.source_url,
+                     keywords=keywords, wm_rects=rects, template_path=args.wm_template,
+                     remove_wm=not args.no_watermark, subtitle_ratio=args.subtitle_ratio,
+                     hero_frame=args.hero_frame or None)
+    print(json.dumps({k: v for k, v in res.items() if k != 'watermark_report'},
+                     ensure_ascii=False, indent=2))
+    print('watermark_report:', json.dumps(res['watermark_report'], ensure_ascii=False)[:600])
+
+
+if __name__ == '__main__':
+    main()

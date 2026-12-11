@@ -68,7 +68,7 @@ import jinja2
 CST = timezone(timedelta(hours=8))
 
 # 版本号（单一来源，与 pyproject.toml 保持同步）
-__version__ = '2.7.0'
+__version__ = '2.8.0'
 
 # 通用 UA（所有请求都用）
 _UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
@@ -2431,6 +2431,27 @@ def self_test() -> int:
     return 0
 
 
+def _load_card_builder():
+    """載入 card_builder 模組（相容套件內匯入與直接以檔案路徑載入兩種情況）。"""
+    try:
+        from . import card_builder as _mod
+        return _mod
+    except ImportError:
+        pass
+    try:
+        import importlib.util
+        _here = os.path.dirname(os.path.abspath(__file__))
+        _spec = importlib.util.spec_from_file_location(
+            '_url_extract_card_builder', os.path.join(_here, 'card_builder.py'))
+        if _spec is None or _spec.loader is None:
+            return None
+        _mod = importlib.util.module_from_spec(_spec)
+        _spec.loader.exec_module(_mod)
+        return _mod
+    except Exception:
+        return None
+
+
 def main():
     parser = argparse.ArgumentParser(description=f'通用内容精华抽取 v{__version__} (defuddle + IMA 集成)')
     parser.add_argument('link', nargs='?', help='链接（B站/GitHub/网页/微视）。使用 --self-test 时可省略')
@@ -2449,6 +2470,13 @@ def main():
     parser.add_argument('--lang', choices=['zh', 'en'], default='zh', help='输出语言：zh=简体中文（默认）/ en=English（影响 Markdown 渲染与 IMA 上传文档）')
     parser.add_argument('--md', default='', help='额外输出一份 Markdown 文档到指定路径（内容受 --lang 影响）')
     parser.add_argument('--concise', action='store_true', help='精简模式：Markdown 只输出内容主体（字幕/正文/转写/README）+ 末尾「重要声明」，省略概览表、评论、参考资料等其余章节（同时作用于 --md / --local-out / --ima-raw）')
+    # 訓練卡（教學題材 + 有劑量 -> 可打印卡片）v2.8.0
+    parser.add_argument('--card', nargs='?', const='ask', choices=['ask', 'auto', 'off'], default='off',
+                        help='訓練卡功能：ask=判定為「教學題材+有劑量」時提示詢問使用者（預設行為）；auto=直接生成；off=關閉')
+    parser.add_argument('--card-video', type=str, default='', help='訓練卡抽幀用本地影片路徑（配合 --card auto）')
+    parser.add_argument('--card-content', type=str, default='', help='訓練卡內容 JSON（動作/劑量/要點，配合 --card auto）')
+    parser.add_argument('--card-out', type=str, default='', help='訓練卡輸出目錄（預設與 --output 同目錄）')
+    parser.add_argument('--card-keywords', type=str, default='', help='訓練卡去浮水印關鍵字，逗號分隔（如 GYMZONE,bilibili）')
     args = parser.parse_args()
 
     # 健康探测模式：不抽取内容，仅检查依赖与端点
@@ -2491,6 +2519,46 @@ def main():
     data['lang'] = args.lang
     data['concise'] = bool(args.concise)
     data['markdown_mode'] = 'concise' if args.concise else 'full'
+
+    # ---- 訓練卡判定（v2.8.0）----
+    if args.card != 'off':
+        _cb = _load_card_builder()
+        if _cb is None:
+            print("[CARD] 警告: 無法載入 card_builder，跳過訓練卡判定", file=sys.stderr)
+        else:
+            _text = (data.get('subtitle') or {}).get('full_text') or data.get('transcript') or ''
+            _text = _text or data.get('content_markdown', '') or ''
+            _cand = _cb.detect_card_candidate(_text)
+            data['card'] = {
+                'mode': args.card,
+                'eligible': _cand['eligible'],
+                'dose_hits': _cand['dose_hits'],
+                'marker_hits': _cand['marker_hits'],
+                'evidence': _cand['evidence'],
+                'doses': _cand['doses'],
+                'personal_use_notice': _cb.PERSONAL_USE_NOTICE,
+            }
+            if _cand['eligible']:
+                print("\n[CARD] 判定為「教學題材 + 有劑量」，建議詢問使用者是否生成訓練卡。", file=sys.stderr)
+                for _e in _cand['evidence']:
+                    print(f"       - {_e}", file=sys.stderr)
+            else:
+                print(f"\n[CARD] 未判定為教學題材（劑量命中 {_cand['dose_hits']} / 教學詞命中 {_cand['marker_hits']}），不生成訓練卡。", file=sys.stderr)
+            if args.card == 'auto' and _cand['eligible']:
+                if not (args.card_video and args.card_content):
+                    print("[CARD] --card auto 需要同時提供 --card-video 與 --card-content，已跳過生成。", file=sys.stderr)
+                else:
+                    try:
+                        with open(args.card_content, encoding='utf-8') as _f:
+                            _content = json.load(_f)
+                        _out = args.card_out or (os.path.dirname(os.path.abspath(args.output)) or '.')
+                        _kw = [k.strip() for k in args.card_keywords.split(',') if k.strip()]
+                        _res = _cb.build_card(args.card_video, _content, _out,
+                                              source_url=data.get('url', args.link), keywords=_kw)
+                        data['card']['result'] = _res
+                        print(f"[CARD] 訓練卡已生成: {_res['pdf']}", file=sys.stderr)
+                    except Exception as e:
+                        print(f"[CARD] 生成失敗: {type(e).__name__}: {e}", file=sys.stderr)
 
     with open(args.output, 'w', encoding='utf-8') as f:
         json.dump(data, f, ensure_ascii=False, indent=2)

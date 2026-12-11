@@ -1,5 +1,32 @@
 # Changelog
 
+## [2.8.0] — 2026-12-12
+
+### Added
+- **訓練卡功能 `--card [ask|auto|off]`**（教學題材 + 有劑量 → 詢問使用者是否生成可打印卡片）
+  - `url_extract/card_builder.py`：新增 `detect_card_candidate()`（劑量片段 + 教學特徵詞雙門檻判定，預設劑量 ≥3 且教學詞 ≥3 且無負面詞），命中即判定為「教學題材且有劑量」。
+  - **三層去浮水印**：`detect_static_corner_logos()`（跨幀 IoU 鎖定角標 logo，閾值 0.25）、`detect_watermark_boxes()`（關鍵字 OCR + ±45° 旋轉掃描 OCR + 模板匹配）、`remove_watermarks_batch()`（`cv2.inpaint` TELEA 修復）；支援 `rects` 為全幀 list 或逐幀 dict。
+  - **手動補框** `--wm-rect "幀號:x0,y0,x1,y1"`：半透明斜向水印殘影由 agent 目視複核後逐幀補齊。
+  - `render_card_html()` + `render_pdf()`：Jinja2 模板渲染 → Playwright/Chromium 輸出 **A4 單頁** PDF（循環縮放至 1 頁為止）。
+  - `build_card()` 端到端：抽幀 → 去浮水印 → 選幀 → 排版 → PDF（附 `card.html` 與 `card_img/*.jpg`）。
+  - **只認關鍵字白名單**：不使用「全大寫 token」等寬鬆判據，避免誤刪影片自身的標題字（如 `WALL SIT`）與教學標註。
+  - `extract.py` 新增 `--card` / `--card-video` / `--card-content` / `--card-out` / `--card-keywords`；結果 JSON 新增 `card` 欄位（mode / eligible / dose_hits / marker_hits / evidence / doses / personal_use_notice）。
+  - `--card ask` 只做判定與輸出證據，**由 agent 用 `ask_user` 詢問使用者**，不擅自生成；`--card auto` 需同時提供 `--card-video` 與 `--card-content`。
+
+### Changed
+- **硬性規則新增第 12、13 條**：
+  - 訓練卡頁尾必須包含「僅供個人學習與私人參考使用，不得用於任何商業用途（不可商用）、不得转载、不得作為商業培訓或產品素材」聲明，由 `card_builder.PERSONAL_USE_NOTICE` 統一注入；頁尾同時保留原影片出處與版權歸屬。
+  - 訓練卡截圖必須去除平台/頻道浮水印，且去除後必須目視複核、漏網處用手動矩形補框；同時不得誤刪影片自身的字幕與教學標註。
+- **SKILL.md 新增「步驟 2.5：訓練卡」章節**：判定規則、`ask_user` 詢問流程、content JSON 結構、去浮水印三層機制表、專屬依賴表。
+- **README 新增「🃏 教學視頻？順手給你印一張能貼牆上的卡片」章節**（中英雙語，大白話表述）：什麼時候出卡片、浮水印怎麼處理（含 `cv2.inpaint` 與殘影補框）、版權與不可商用底線、自己動手跑一遍。
+- **版本號同步**：`url_extract/extract.py` 與 `pyproject.toml` 均升至 `2.8.0`（2.7.0 已被 `--concise` 精簡模式佔用）。
+- `pyproject.toml` 新增可選依賴組 `card`（`opencv-python` / `pillow` / `playwright`）。
+- 專案結構與測試數更新：`url_extract/card_builder.py`、`url_extract/templates/train_card.html.j2`、`tests/test_card_builder.py`。
+
+### Tests
+- 新增 `tests/test_card_builder.py`（17 項：題材判定門檻 / 劑量抽取 / 聲明文案注入 / 浮水印框檢測 / 模板渲染等）。
+- 全量 **256 passed**（原 239 + 新 17）。
+
 ## [2.7.0] — 2026-11-21
 
 ### Added
