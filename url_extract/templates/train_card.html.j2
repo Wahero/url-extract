@@ -44,8 +44,8 @@
   {% if exercises %}
   <section class="exercise-grid" aria-label="训练动作">
     {% for ex in exercises %}
-    <article class="exercise">
-      <div class="thumb" aria-hidden="true">
+    <article class="exercise{% if loop.last and exercises|length % 2 == 1 %} wide{% endif %}">
+      <div class="thumb{% if ex.crop %} cropped{% endif %}" aria-hidden="true">
         {% if ex.image %}<img src="{{ ex.image }}" alt="">{% endif %}
         <span class="thumb-no">{{ '%02d' % loop.index }}</span>
         {% if not ex.image %}<span class="thumb-label">{% if card_lang == 'en' %}FRAME{% else %}动作图 / FRAME{% endif %}</span>{% endif %}

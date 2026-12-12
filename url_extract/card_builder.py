@@ -439,6 +439,20 @@ def crop_subtitle_band(bgr, keep_ratio: float = 0.84):
     return bgr[:new_h, :], new_h
 
 
+def crop_frame(img, crop):
+    """按归一化坐标 [x, y, w, h] 裁剪单帧，用于突出动作主体。"""
+    h, w = img.shape[:2]
+    try:
+        x, y, cw, ch = (float(v) for v in crop)
+    except (TypeError, ValueError):
+        return img
+    x0 = max(0, min(w - 1, int(round(x * w))))
+    y0 = max(0, min(h - 1, int(round(y * h))))
+    x1 = max(x0 + 1, min(w, int(round((x + cw) * w))))
+    y1 = max(y0 + 1, min(h, int(round((y + ch) * h))))
+    return img[y0:y1, x0:x1]
+
+
 # ------------------------------------------------------------------
 # 视频取帧
 # ------------------------------------------------------------------
@@ -489,6 +503,25 @@ def select_frames(frames, count: int = 5, min_gap: float = 8.0):
             break
     picked.sort(key=lambda t: t[0])
     return picked
+
+
+def extract_frames_at(video_path: str, timestamps):
+    """按指定秒数精确取帧，返回 {round(ts, 3): bgr}。用于训练卡指定动作瞬间。"""
+    import cv2
+    wanted = sorted({round(float(t), 3) for t in timestamps})
+    out = {}
+    cap = cv2.VideoCapture(video_path)
+    if not cap.isOpened():
+        return out
+    try:
+        for ts in wanted:
+            cap.set(cv2.CAP_PROP_POS_MSEC, max(0.0, ts) * 1000)
+            ok, img = cap.read()
+            if ok and img is not None:
+                out[ts] = img
+    finally:
+        cap.release()
+    return out
 
 
 # ------------------------------------------------------------------
@@ -616,15 +649,7 @@ def build_card(video_path: str, content: dict, out_dir: str, source_url: str = '
             hero_ts = None
 
     need = sorted(set(wanted + ([hero_ts] if hero_ts is not None else [])))
-    frames_by_ts = {}
-    if need:
-        sampled = sample_frames(video_path, fps=1.0)
-        if sampled:
-            times = [t for t, _ in sampled]
-            for target in need:
-                idx = min(range(len(times)), key=lambda i: abs(times[i] - target))
-                frames_by_ts[round(target, 3)] = sampled[idx][1]
-            del sampled
+    frames_by_ts = extract_frames_at(video_path, need) if need else {}
 
     # 裁字幕带
     ordered = [frames_by_ts[ts] for ts in sorted(frames_by_ts)]
@@ -647,10 +672,24 @@ def build_card(video_path: str, content: dict, out_dir: str, source_url: str = '
 
     ts_list = sorted(frames_by_ts.keys())
     path_by_ts = {}
+    ex_path_by_ts = {}
+    crops_by_ts = {}
+    for ex in exercises:
+        f = ex.get('frame')
+        if f is not None and ex.get('crop'):
+            crops_by_ts.setdefault(round(float(f), 3), ex['crop'])
     for ts, img in zip(ts_list, clean_list):
         fn = os.path.join(img_dir, 'frame_%03d.jpg' % int(round(ts)))
         cv2.imwrite(fn, cv2.cvtColor(img, cv2.COLOR_RGB2BGR), [int(cv2.IMWRITE_JPEG_QUALITY), 92])
         path_by_ts[ts] = os.path.basename(fn)
+        crop = crops_by_ts.get(ts)
+        if crop:
+            cfn = os.path.join(img_dir, 'frame_%03d_crop.jpg' % int(round(ts)))
+            cimg = crop_frame(img, crop)
+            cv2.imwrite(cfn, cv2.cvtColor(cimg, cv2.COLOR_RGB2BGR), [int(cv2.IMWRITE_JPEG_QUALITY), 92])
+            ex_path_by_ts[ts] = os.path.basename(cfn)
+        else:
+            ex_path_by_ts[ts] = path_by_ts[ts]
 
     ctx_ex = []
     for ex in exercises:
@@ -658,7 +697,7 @@ def build_card(video_path: str, content: dict, out_dir: str, source_url: str = '
         e = dict(ex)
         if f is not None:
             key = round(float(f), 3)
-            e['image'] = 'card_img/' + path_by_ts.get(key, '')
+            e['image'] = 'card_img/' + ex_path_by_ts.get(key, '')
         ctx_ex.append(e)
 
     hero_name = ''

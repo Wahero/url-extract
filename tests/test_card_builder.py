@@ -274,6 +274,7 @@ def test_english_card_labels():
             'name': 'Step-Off Jump', 'en': 'STEP-OFF', 'goal': 'Impact',
             'dose': '3 × 10', 'dose_note': 'rest 1 min',
             'points': ['Land softly'], 'advance': 'Build to 50/day', 'image': '',
+            'crop': [0.0, 0.0, 0.75, 1.0],
         }],
         'tips': ['Keep it quiet'], 'tips_title': 'Key points', 'warn': 'Stop if bone pain',
         'plan': [{'day': 'Day 1', 'text': 'Jumps + split squat'}],
@@ -290,3 +291,22 @@ def test_english_card_labels():
     assert 'Progress:' in html
     assert '进阶：' not in html
     assert '使用声明' not in html
+
+
+def test_crop_frame_uses_normalized_coordinates():
+    import numpy as np
+    img = np.zeros((100, 200, 3), dtype=np.uint8)
+    out = cb.crop_frame(img, [0.5, 0.5, 0.5, 0.5])
+    assert out.shape == (50, 100, 3)
+
+
+def test_cropped_thumb_class():
+    html = cb.render_card_html({
+        'title': 'T',
+        'exercises': [{
+            'name': 'A', 'en': 'A', 'goal': '', 'dose': '', 'dose_note': '',
+            'points': [], 'advance': '', 'image': 'card_img/frame_001_crop.jpg',
+            'crop': [0.0, 0.0, 0.75, 1.0],
+        }],
+    }, style='B')
+    assert 'class="thumb cropped"' in html
