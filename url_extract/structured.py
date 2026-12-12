@@ -207,17 +207,23 @@ DOSE_PATTERNS = [
     ("时长区间", r"\d+\s*(?:到|至|~|-|–)\s*\d+\s*秒", 3),
     ("秒数", r"\d+\s*秒", 1),
     ("时长", r"\d+\s*分钟", 1),
+    # 数字前不得紧邻另一数字（否则 "100个" 会被截成 "0个"）
+    ("个数", r"(?<![0-9])[0-9]+\s*个", 2),
+    ("天数", r"(?<![0-9])[0-9一二两三四五六七八九十]\s*天", 2),
 ]
 DOSE_PRIORITY = {k: p for k, _, p in DOSE_PATTERNS}
-DOSE_CUES = ("组", "轮", "次", "每", "保持", "练", "做", "重复", "频率")
+DOSE_CUES = ("组", "轮", "次", "每", "保持", "练", "做", "重复", "频率",
+             "每天", "每周", "其中", "另外", "一次")
 
 WEEKDAY_RE = re.compile(r"周([一二三四五六日天])([：:、,，]?\s*)([^。；;\n]{2,140})")
 ACTION_RE = re.compile(
-    r"第([一二三四五六七八九十\d]+)个(?:保持)?动作[：:]\s*([^。；;\n，,]{2,20})"
-    r"|动作\s*([一二三四五六七八九十\d])[：:]\s*([^。；;\n，,]{2,20})"
+    r"第([一二三四五六七八九十\d]+)个(?:保持)?动作(?:是|[：:])[ ]*([^。；;\n，,、（）()]{2,18})"
+    r"|动作\s*([一二三四五六七八九十\d])(?:是|[：:])[ ]*([^。；;\n，,、（）()]{2,18})"
 )
 LEVEL_WORDS = ("不到", "少于", "低于", "超过", "高于", "以上", "以下", "介于")
 CITE_RE = re.compile(r"([A-Z][A-Za-z&.\u4e00-\u9fff'\- ]{1,28}?)\s*(?:等人)?\s*[（(](\d{4})[）)]")
+# 另一种常见写法：作者 + 年份 + (PubMed 编号)，如 "Haapasalo 2000 (10962345)"
+CITE_PMID_RE = re.compile(r"([A-Z][A-Za-z&.'\-]*(?:\s+[A-Za-z&.'\-]+){0,3})\s+(\d{4})\s*[（(](\d{5,8})[）)]")
 JOURNAL_RE = re.compile(r"《([^》]{2,40})》")
 TRIAL_RE = re.compile(r"涵盖\s*(\d{1,4})\s*项(?:研究|试验|研究综述)")
 SAFETY_WORDS = ("咨询医生", "立刻停止", "停止", "未满", "疼痛", "关节疼", "憋气",
@@ -335,9 +341,21 @@ def extract_refs(text: str) -> list:
     out = []
     for sent in split_sentences(text or ""):
         cites = CITE_RE.findall(sent)
+        pmids = CITE_PMID_RE.findall(sent)
         journals = JOURNAL_RE.findall(sent)
         trials = TRIAL_RE.findall(sent)
-        if not (cites or journals or trials):
+        if not (cites or pmids or journals or trials):
+            continue
+        if pmids and not cites:
+            # 一句话里可能列了多篇文献（PubMed 编号清单），逐篇成条
+            for a_name, a_year, a_pmid in pmids:
+                out.append({
+                    "author": a_name.strip(),
+                    "year": a_year,
+                    "journal": "",
+                    "note": "PubMed %s" % a_pmid,
+                    "context": sent.strip(),
+                })
             continue
         author = cites[0][0].strip() if cites else ""
         year = cites[0][1] if cites else ""
@@ -363,7 +381,9 @@ def extract_faq(text: str) -> list:
         if not re.search(r"[?？]", s):
             continue
         q = s.strip()
-        if len(q) > 30 or "，" in q or "," in q:
+        if len(q) > 30:
+            continue
+        if ("，" in q or "," in q) and len(q) > 24:
             continue
         if not (q.startswith(QUESTION_STARTS) or any(w in q for w in QUESTION_STARTS)):
             continue
@@ -499,18 +519,27 @@ def _render_actions(skeleton) -> str:
     actions = skeleton["fields"]["actions"]
     segs = segment_by_actions(text, actions)
     rows = []
+    all_sents = split_sentences(text)
     for seg in segs:
         sents = split_sentences(seg["segment"])
         doses = extract_doses(seg["segment"], require_cue=True)
+        if not doses:
+            # 回溯全片：剂量常写在「周计划」段而非动作演示段里
+            for s in all_sents:
+                if seg["name"] in s:
+                    doses += extract_doses(s, require_cue=True)
         dose_txt = "；".join(d["raw"] for d in doses[:3]) or "（原文未给出明确剂量）"
-        key = next((s for s in sents
-                    if any(w in s for w in ("关键", "要点", "提示", "注意", "正确", "发力"))), "")
+        # 动作标题本身（"动作二：侧向跳。"）信息量太低，跳过
+        long_sents = [s for s in sents if len(s) >= 12] or sents
+        key = next((s for s in long_sents
+                    if any(w in s for w in ("关键", "要点", "提示", "注意", "正确", "发力",
+                                           "落地", "同时", "背", "蹲", "撑", "推", "跳"))), "")
         if not key and sents:
             key = sents[0]
-        err = _pick_by_priority(sents, ERROR_PATTERNS)
+        err = _pick_by_priority(long_sents, ERROR_PATTERNS)
         if err == key:
             err = ""
-        prog = _pick_by_priority(sents, PROGRESS_PATTERNS)
+        prog = _pick_by_priority(long_sents, PROGRESS_PATTERNS)
         if not prog:
             # 「太难？改成跪姿。」这类以问号结尾的难度提示也要收
             prog = next((s for s in sents
@@ -525,20 +554,46 @@ def _render_actions(skeleton) -> str:
     return _md_table(["动作 / 主题", "剂量 / 参数", "关键提示（原文摘录）", "常见错误 / 进阶降阶（原文摘录）"], rows)
 
 
+PLAN_WORDS = ("每周", "每天", "每次训练", "分成", "早上", "晚上", "安排", "计划", "训练日")
+LEVEL_HINT_WORDS = ("跳距", "身高", "测试", "自测", "水平", "等级", "意味着", "评分", "分级")
+
+
 def _render_plan(skeleton) -> str:
     plan = skeleton["fields"]["weekly_plan"]
-    if not plan:
+    if plan:
+        return _md_table(["时间", "安排（原文摘录）"], [[p["day"], p["content"][:120]] for p in plan])
+    # 兜底：没有「周一/周三」式周计划时，抓取含计划词的原句
+    picks = []
+    for s in split_sentences(skeleton.get("transcript", "")):
+        if len(s) > 120:
+            continue
+        if any(w in s for w in PLAN_WORDS) and any(w in s for w in ("训练", "跳跃", "跳", "做")):
+            if s not in picks:
+                picks.append(s)
+    if not picks:
         return ""
-    return _md_table(["时间", "安排（原文摘录）"], [[p["day"], p["content"][:120]] for p in plan])
+    return "\n".join(f"- {s}" for s in picks[:6])
 
 
 def _render_levels(skeleton) -> str:
     levels = skeleton["fields"]["levels"]
-    if not levels:
+    if levels:
+        rows = [[lv["threshold"][:40], lv["context"][:70]] for lv in levels[:8]]
+        # 上下文只作定位用，截断到 70 字以免整段原文进文档
+        return _md_table(["阈值 / 标准（原文摘录）", "对应建议（原文摘录）"], rows)
+    # 兜底：没有阈值形式时，抓取含分级/测试词的原句
+    picks = []
+    for s in split_sentences(skeleton.get("transcript", "")):
+        if len(s) > 120:
+            continue
+        if any(w in s for w in LEVEL_HINT_WORDS):
+            if s not in picks:
+                picks.append(s)
+    if not picks:
         return ""
-    rows = [[lv["threshold"][:40], lv["context"][:70]] for lv in levels[:8]]
-    # 上下文只作定位用，截断到 70 字以免整段原文进文档
-    return _md_table(["阈值 / 标准（原文摘录）", "对应建议（原文摘录）"], rows)
+    # 含「身高/跳距」的分级句优先
+    picks.sort(key=lambda s: 0 if ("身高" in s or "跳距" in s) else 1)
+    return "\n".join(f"- {s}" for s in picks[:6])
 
 
 def _render_faq(skeleton) -> str:
@@ -568,7 +623,7 @@ def _render_refs(skeleton) -> str:
     if not refs:
         return ""
     rows = []
-    for r in refs[:8]:
+    for r in refs[:20]:
         who = " ".join(x for x in [r["author"], r["year"]] if x) or "（原文未署名）"
         where = r["journal"] or "—"
         what = r["note"] or r["context"][:70]
