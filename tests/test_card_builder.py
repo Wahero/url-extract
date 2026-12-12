@@ -75,6 +75,17 @@ def test_extract_dose_mentions_empty():
     assert cb.extract_dose_mentions('') == []
 
 
+def test_detect_chinese_numeric_doses():
+    text = (
+        '这个动作叫做髋部重置。先激活核心，保持五秒，然后放松。'
+        '接下来做髋屈曲，做整整一分钟。旋转每边三十秒，保持呼吸。'
+        '每天重复，坚持大约六周。'
+    )
+    r = cb.detect_card_candidate(text)
+    assert r['eligible'] is True
+    assert r['dose_hits'] >= 3
+
+
 # ---------------------------------------------------------------- 水印
 def test_match_keyword_exact_and_fuzzy():
     assert cb._match_keyword('GYMZONE', ['GYMZONE']) is True
