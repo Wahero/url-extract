@@ -1,0 +1,30 @@
+body.theme-editorial {
+  --paper: #f5efe3;
+  --ink: #1d1b18;
+  --muted: #6c6256;
+  --faint: #9a8f80;
+  --accent: #b83a2b;
+  --accent-ink: #fff8ee;
+  --card: #fbf6eb;
+  --line: #d8cdbb;
+  --thumb-a: #d7c6ae;
+  --thumb-b: #a88f73;
+  --radius: 0px;
+  --serif: "Noto Serif CJK SC", "Songti SC", "SimSun", serif;
+}
+
+body.theme-editorial .masthead { border-bottom: 1.1mm solid var(--ink); padding-bottom: 3mm; }
+body.theme-editorial .title { font-family: var(--serif); font-size: 31pt; font-weight: 700; letter-spacing: -.04em; }
+body.theme-editorial .title em { color: var(--accent); }
+body.theme-editorial .badge { background: transparent; color: var(--ink); border: 0; border-bottom: .45mm solid var(--ink); border-radius: 0; padding: 0 0 1mm; }
+body.theme-editorial .badge:first-child { color: var(--accent); border-color: var(--accent); }
+body.theme-editorial .hero { background: transparent; border: 0; border-top: .35mm solid var(--line); border-bottom: .35mm solid var(--line); padding: 3mm 0; }
+body.theme-editorial .hero-mark { border-radius: 0; background: var(--ink); color: var(--accent-ink); }
+body.theme-editorial .hero-quote { font-size: 13pt; }
+body.theme-editorial .exercise { background: transparent; border: 0; border-top: .35mm solid var(--line); padding: 2.6mm 0 2mm; }
+body.theme-editorial .thumb { border-radius: 0; filter: saturate(.75) sepia(.08); }
+body.theme-editorial .dose { background: transparent; border-left: 0; border-bottom: .35mm solid var(--ink); padding: 0 0 1mm; font-family: var(--serif); font-size: 12pt; }
+body.theme-editorial .dose small { font-family: var(--sans); }
+body.theme-editorial .panel { background: transparent; border-top: 1mm solid var(--ink); border-left: 0; border-right: 0; border-bottom: 0; padding: 2.6mm 0 0; }
+body.theme-editorial .notice { background: var(--ink); }
+body.theme-editorial .exercise-grid { gap: 2.6mm 6mm; }

@@ -1,4 +1,4 @@
-"""结构化输出模式（--refined）：脚本抽可判定字段，模型写叙述部分。
+"""结构化输出模式（--refined）：脚本抽取可判定字段，Agent 根据骨架补写叙述。
 
 设计要点（v2.9.0）
 ----------------
@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 from pathlib import Path
 
 TEMPLATES_DIR = Path(__file__).parent / "templates"
@@ -243,17 +244,20 @@ def detect_profile(text: str) -> dict:
 # 可判定字段抽取
 # --------------------------------------------------------------------------
 
+# 分数值：阿拉伯数字或常见中文数字（字幕常写「四组」「二十秒」）
+NUM = r"(?:\d+|[一二两三四五六七八九十]+)"
+
 # 体裁优先级：越高越像「剂量」
 DOSE_PATTERNS = [
-    ("组×秒", r"\d+\s*组[^。；;]{0,12}?\d+\s*(?:到|至|~|-|–)\s*\d+\s*秒", 5),
-    ("轮×秒", r"\d+\s*轮[^。；;]{0,12}?\d+\s*(?:到|至|~|-|–)\s*\d+\s*秒", 5),
-    ("组数", r"\d+\s*组", 3),
-    ("轮次", r"\d+\s*轮", 3),
-    ("次数", r"\d+\s*次", 3),
-    ("频率", r"每周\s*\d+(?:\s*(?:到|至|-|–)\s*\d+)?\s*次", 4),
-    ("时长区间", r"\d+\s*(?:到|至|~|-|–)\s*\d+\s*秒", 3),
-    ("秒数", r"\d+\s*秒", 1),
-    ("时长", r"\d+\s*分钟", 1),
+    ("组×秒", rf"{NUM}\s*组[^。；;]{{0,12}}?{NUM}\s*(?:到|至|~|-|–)\s*{NUM}\s*秒", 5),
+    ("轮×秒", rf"{NUM}\s*轮[^。；;]{{0,12}}?{NUM}\s*(?:到|至|~|-|–)\s*{NUM}\s*秒", 5),
+    ("组数", rf"{NUM}\s*组", 3),
+    ("轮次", rf"{NUM}\s*轮", 3),
+    ("次数", rf"{NUM}\s*次", 3),
+    ("频率", rf"每周\s*{NUM}(?:\s*(?:到|至|-|–)\s*{NUM})?\s*次", 4),
+    ("时长区间", rf"{NUM}\s*(?:到|至|~|-|–)\s*{NUM}\s*秒", 3),
+    ("秒数", rf"{NUM}\s*秒", 1),
+    ("时长", rf"{NUM}\s*分钟", 1),
     # 数字前不得紧邻另一数字（否则 "100个" 会被截成 "0个"）
     ("个数", r"(?<![0-9])[0-9]+\s*个", 2),
     ("天数", r"(?<![0-9])[0-9一二两三四五六七八九十]\s*天", 2),
@@ -265,6 +269,7 @@ DOSE_CUES = ("组", "轮", "次", "每", "保持", "练", "做", "重复", "频�
 WEEKDAY_RE = re.compile(r"周([一二三四五六日天])([：:、,，]?\s*)([^。；;\n]{2,140})")
 ACTION_RE = re.compile(
     r"第([一二三四五六七八九十\d]+)个(?:保持)?动作(?:是|[：:])[ ]*([^。；;\n，,、（）()]{2,18})"
+    r"|第([一二三四五六七八九十\d]+)个(?:保持)?动作[ \t]*[：:是]?[ \t]*\n?[ \t]*([^\n。；;，,、（）()]{2,18})"
     r"|动作\s*([一二三四五六七八九十\d])(?:是|[：:])[ ]*([^。；;\n，,、（）()]{2,18})"
 )
 LEVEL_WORDS = ("不到", "少于", "低于", "超过", "高于", "以上", "以下", "介于")
@@ -272,11 +277,15 @@ CITE_RE = re.compile(r"([A-Z][A-Za-z&.\u4e00-\u9fff'\- ]{1,28}?)\s*(?:等人)?\s
 # 另一种常见写法：作者 + 年份 + (PubMed 编号)，如 "Haapasalo 2000 (10962345)"
 CITE_PMID_RE = re.compile(r"([A-Z][A-Za-z&.'\-]*(?:\s+[A-Za-z&.'\-]+){0,3})\s+(\d{4})\s*[（(](\d{5,8})[）)]")
 JOURNAL_RE = re.compile(r"《([^》]{2,40})》")
-TRIAL_RE = re.compile(r"涵盖\s*(\d{1,4})\s*项(?:研究|试验|研究综述)")
+TRIAL_RE = re.compile(r"涵盖\s*(\d{1,4})\s*项(研究综述|研究|试验)")
 SAFETY_WORDS = ("咨询医生", "立刻停止", "停止", "未满", "疼痛", "关节疼", "憋气",
-                 "高血压", "安全规则", "受伤", "风险", "不要憋气", "不适", "警示")
+                 "高血压", "安全规则", "受伤", "风险", "不要憋气", "不适", "警示", "呼气")
+SAFETY_CONTINUATIONS = ("就", "千万", "开始前", "跳过", "所有动作", "如果", "另外", "不要", "而")
 QUESTION_STARTS = ("为什么", "能不能", "是不是", "可不可以", "会不会", "怎么", "如何",
                    "多少", "多久", "哪个", "要不要", "有什么", "什么", "能", "会", "该", "吗")
+LEVEL_CONTEXT_WORDS = ("平均水平", "很强", "算强", "挑战")
+MAX_FAQ = 8
+FAQ_BAD_PREFIXES = ("有人", "那我们", "然后", "第二步", "第三步", "就是", "而且", "最后")
 MAX_ACTION_SEGMENT = 700  # 动作段落只取前 N 字，避免把后面的问答/周计划算进来
 
 
@@ -284,10 +293,17 @@ def extract_actions(text: str) -> list:
     """抽取「第 N 个动作：名称」式标题，返回 [{index, name, pos}]。"""
     out = []
     for m in ACTION_RE.finditer(text or ""):
-        idx = m.group(1) or m.group(3)
-        name = (m.group(2) or m.group(4) or "").strip()
+        idx = m.group(1) or m.group(3) or m.group(5)
+        name = (m.group(2) or m.group(4) or m.group(6) or "").strip()
         if not name:
             continue
+        # 字幕常写成「第三个保持动作 / 拼尽全力… / 这叫克服式等长训练」，
+        # 取真正的名称而不是动作描述。
+        if name.startswith(("拼尽全力", "推或拉")):
+            tail = text[m.end():m.end() + 120]
+            labeled = re.search(r"这叫([^\n。；;，,、（）()]{2,18})", tail)
+            if labeled:
+                name = labeled.group(1)
         out.append({"index": idx, "name": name, "pos": m.start()})
     seen = set()
     uniq = []
@@ -347,40 +363,87 @@ def extract_levels(text: str) -> list:
     seen = set()
     # 阈值判定用更粗的句子（不按「；」断开），否则
     # 「不到15秒；15到30秒；30到60秒」会被切成三句而丢掉后两个阈值
-    coarse = [s.strip() for s in re.split(r"(?<=[。！？!?])", text or "") if s.strip()]
-    for sent in coarse:
-        # 只有当这句本身带比较词（不到/超过/…）时，句中的区间才可能是「评估阈值」，
-        # 否则「做 4 组 20 到 30 秒」这类剂量区间会被误收
+    coarse = [s.strip() for s in re.split(r"(?<=[。！？!?])|\n+", text or "") if s.strip()]
+    for idx, sent in enumerate(coarse):
+        # 只有当这句本身带比较词（不到/超过/…），或附近有「平均水平/很强」等
+        # 评估语境时，句中的区间才可能是「评估阈值」；否则「做 4 组 20 到 30 秒」
+        # 这类剂量区间会被误收。
         sent_has_cmp = any(w in sent for w in LEVEL_WORDS)
+        nearby = sent + " " + " ".join(coarse[idx + 1:idx + 3])
+        has_level_hint = any(w in nearby for w in LEVEL_CONTEXT_WORDS)
         clauses = [x.strip() for x in re.split(r"[，,、；;]", sent) if x.strip()]
         for ci, c in enumerate(clauses):
-            if not c or not re.search(r"\d+\s*(?:秒|分钟|次|个)", c):
+            if not c or not re.search(rf"{NUM}\s*(?:秒|分钟|次|个)", c):
                 continue
             has_cmp = any(w in c for w in LEVEL_WORDS)
-            is_range = bool(re.search(r"\d+\s*(?:到|至)\s*\d+", c))
-            if not (has_cmp or (sent_has_cmp and is_range)):
+            is_range = bool(re.search(rf"{NUM}\s*(?:到|至|~|-|–)\s*{NUM}", c))
+            if not (has_cmp or (is_range and (sent_has_cmp or has_level_hint))):
                 continue
-            if c in seen:
+            threshold_match = re.search(
+                rf"(?:(?:不到|少于|低于|超过|高于)\s*)?{NUM}\s*"
+                rf"(?:(?:到|至|~|-|–)\s*{NUM})?\s*(?:秒|分钟|次|个)",
+                c,
+            )
+            threshold = threshold_match.group(0).strip() if threshold_match else c
+            if threshold in seen:
                 continue
-            seen.add(c)
-            # 上下文取该阈值后面紧跟的建议，而不是整句（避免多行重复）
+            seen.add(threshold)
+            # 上下文取该阈值后面紧跟的建议；没有就取下一两行，避免只重复阈值本身。
             advice = "，".join(clauses[ci + 1:ci + 3])
-            out.append({"threshold": c, "context": advice or sent.strip()[:80]})
+            if not advice and idx + 1 < len(coarse):
+                advice = "，".join(coarse[idx + 1:idx + 3])
+            out.append({"threshold": threshold, "context": advice or sent.strip()[:80]})
     return out
 
 
 def extract_safety(text: str) -> list:
-    """抽取安全 / 风险提示句。"""
+    """抽取并合并相邻的安全 / 风险提示，返回 3–6 组可读条目。"""
+    sents = split_sentences(text or "")
+    groups = []
+    i = 0
+    while i < len(sents):
+        sent = sents[i]
+        if not any(w in sent for w in SAFETY_WORDS):
+            i += 1
+            continue
+        group = [sent]
+        j = i + 1
+        # 字幕常把一条规则拆成多行：如果下一行仍是安全句，或以「就/千万/开始前…」
+        # 开头，就并入同一组，避免产出「如果关节疼」「就立刻停止」这类碎片。
+        while j < len(sents) and j <= i + 3:
+            nxt = sents[j]
+            if any(w in nxt for w in SAFETY_WORDS) or nxt.startswith(SAFETY_CONTINUATIONS):
+                group.append(nxt)
+                j += 1
+                continue
+            break
+        merged = "，".join(x.strip("，。；; ") for x in group if x.strip())
+        if merged and not re.fullmatch(r"(判断|三条)?\s*安全规则[：:，,。]?", merged):
+            groups.append(merged)
+        i = j
+    # 去重并限制条数，保留顺序
     out = []
     seen = set()
-    for sent in split_sentences(text or ""):
-        if any(w in sent for w in SAFETY_WORDS):
-            key = sent[:20]
-            if key in seen:
-                continue
-            seen.add(key)
-            out.append(sent)
-    return out
+    for g in groups:
+        # 「判断三条安全规则」是标题，不是一条可执行提示
+        if re.match(r"^(?:判断)?\s*(?:三条)?\s*安全规则", g):
+            continue
+        key = re.sub(r"[\s，,。；;：:]+", "", g)[:40]
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(g)
+        if len(out) >= 6:
+            break
+    # 去掉已被更长条目覆盖的碎片
+    out = [g for g in out if not any(g != h and g in h for h in out)]
+    # 把「呼气 / 憋气」相关提示合并成一组，避免同一呼吸规则出现两次
+    breath = [g for g in out if any(w in g for w in ("呼气", "憋气"))]
+    if len(breath) > 1:
+        first_idx = out.index(breath[0])
+        out = [g for g in out if g not in breath]
+        out.insert(first_idx, "；".join(breath))
+    return out[:6]
 
 
 def extract_refs(text: str) -> list:
@@ -392,6 +455,10 @@ def extract_refs(text: str) -> list:
         journals = JOURNAL_RE.findall(sent)
         trials = TRIAL_RE.findall(sent)
         if not (cites or pmids or journals or trials):
+            continue
+        # 只有《书名/影片名》而无作者、年份或研究规模的行，通常是影片标题或栏目名，
+        # 不是可核对的文献引用。
+        if journals and not (cites or pmids or trials):
             continue
         if pmids and not cites:
             # 一句话里可能列了多篇文献（PubMed 编号清单），逐篇成条
@@ -417,22 +484,58 @@ def extract_refs(text: str) -> list:
             "note": note,
             "context": sent.strip(),
         })
-    return out
+    # 同一研究规模常在字幕与简介各出现一次：有作者条目时，去掉只有
+    # 「涵盖 N 项研究」的重复行。
+    has_authored = any(r["author"] for r in out)
+    deduped = []
+    seen_keys = set()
+    for r in out:
+        if has_authored and not r["author"] and r["note"]:
+            continue
+        key = (r["author"], r["year"], r["journal"], r["note"])
+        if key in seen_keys:
+            continue
+        seen_keys.add(key)
+        deduped.append(r)
+    return deduped
+
+
+def _is_question_sentence(text: str) -> bool:
+    """自动字幕常省略问号；用句尾语气词与常见疑问开头兜底。"""
+    s = (text or "").strip()
+    if not s:
+        return False
+    if re.search(r"[?？]", s):
+        return True
+    if s.endswith(("吗", "呢", "多久", "多少", "怎么办")):
+        return True
+    if s.endswith("么") and not s.endswith(("什么", "怎么", "这么", "那么", "多么", "要么")):
+        return True
+    return s.startswith(("为什么", "怎么", "如何", "能不能", "是不是",
+                         "可不可以", "会不会", "要不要", "有什么", "什么"))
 
 
 def extract_faq(text: str) -> list:
-    """抽取问答对：短问句 + 其后的回答句。"""
+    """抽取问答对：短问句 + 其后的回答句；去重并限制条数。"""
     sents = split_sentences(text or "")
     out = []
+    seen = set()
     for i, s in enumerate(sents):
-        if not re.search(r"[?？]", s):
-            continue
         q = s.strip()
+        # 常见字幕/简介会加「常见疑问解答：」前缀
+        q = re.sub(r"^(?:常见疑问(?:解答)?|常见问题|Q|问)\s*[：:]\s*", "", q)
+        if not q or not _is_question_sentence(q):
+            continue
         if len(q) > 30:
             continue
         if ("，" in q or "," in q) and len(q) > 24:
             continue
-        if not (q.startswith(QUESTION_STARTS) or any(w in q for w in QUESTION_STARTS)):
+        if "：" in q or ":" in q:
+            continue
+        if q.startswith(FAQ_BAD_PREFIXES):
+            continue
+        key = re.sub(r"[\s?？!！。.，,；;：:、]+", "", q)
+        if key in seen:
             continue
         answer_parts = []
         cur = 0
@@ -440,12 +543,18 @@ def extract_faq(text: str) -> list:
             if cur >= 200:
                 break
             # 遇到下一个真问题就停（但答案太短时继续，允许「轻度的保持？当然。」这类反问）
-            if re.search(r"[?？]", nxt) and len(nxt) > 8 and cur >= 30:
+            if _is_question_sentence(nxt) and len(nxt) >= 8 and cur >= 30:
                 break
             answer_parts.append(nxt)
             cur += len(nxt)
         answer = "".join(answer_parts).strip()[:140]
+        # 如果截到的「答案」本身还是问句，说明原文没有直接回答，不能硬凑。
+        if answer and _is_question_sentence(answer):
+            answer = ""
+        seen.add(key)
         out.append({"question": q, "answer": answer})
+        if len(out) >= MAX_FAQ:
+            break
     return out
 
 
@@ -480,18 +589,35 @@ def segment_by_actions(text: str, actions: list) -> list:
 # 骨架构建
 # --------------------------------------------------------------------------
 
+def _subtitle_full_text(data: dict) -> str:
+    """Return subtitle text only when it is actually available."""
+    sub = data.get("subtitle") or {}
+    if not isinstance(sub, dict):
+        return ""
+    value = sub.get("full_text")
+    return value.strip() if isinstance(value, str) and value.strip() else ""
+
+
 def collect_text(data: dict) -> str:
-    """收集可用于判定与抽取的全部文本（标题 + 简介 + 标签 + 正文/转写）。"""
+    """Collect primary text for topic detection and field extraction.
+
+    When a subtitle/transcript exists, it is the primary content; the short
+    description is only a fallback. Mixing both duplicates outline sentences and
+    breaks position-based action segmentation.
+    """
     parts = []
-    for key in ("title", "full_name", "desc", "description", "content_markdown", "transcript"):
+    for key in ("title", "full_name"):
         v = data.get(key)
         if isinstance(v, str) and v.strip():
             parts.append(v)
-    sub = data.get("subtitle") or {}
-    if isinstance(sub, dict):
-        v = sub.get("full_text")
-        if isinstance(v, str) and v.strip():
-            parts.append(v)
+    subtitle_text = _subtitle_full_text(data)
+    if subtitle_text:
+        parts.append(subtitle_text)
+    else:
+        for key in ("desc", "description", "content_markdown", "transcript"):
+            v = data.get(key)
+            if isinstance(v, str) and v.strip():
+                parts.append(v)
     tags = data.get("tags") or []
     if isinstance(tags, list):
         parts.append(" ".join(str(t) for t in tags))
@@ -499,21 +625,16 @@ def collect_text(data: dict) -> str:
 
 
 def collect_body_text(data: dict) -> str:
-    """收集正文文本（不含标题）——用于 FAQ 抽取。
-
-    标题常以问句写成（「……还在保？」），直接当 FAQ 会把标题+简介拼成假问答，
-    因此 FAQ 只从简介 / 正文 / 转写 / 标签中抽取。
-    """
+    """Collect body text for FAQ extraction; prefer subtitle over description."""
     parts = []
-    for key in ("desc", "description", "content_markdown", "transcript"):
-        v = data.get(key)
-        if isinstance(v, str) and v.strip():
-            parts.append(v)
-    sub = data.get("subtitle") or {}
-    if isinstance(sub, dict):
-        v = sub.get("full_text")
-        if isinstance(v, str) and v.strip():
-            parts.append(v)
+    subtitle_text = _subtitle_full_text(data)
+    if subtitle_text:
+        parts.append(subtitle_text)
+    else:
+        for key in ("desc", "description", "content_markdown", "transcript"):
+            v = data.get(key)
+            if isinstance(v, str) and v.strip():
+                parts.append(v)
     tags = data.get("tags") or []
     if isinstance(tags, list):
         parts.append(" ".join(str(t) for t in tags))
@@ -525,14 +646,23 @@ def build_skeleton(data: dict) -> dict:
     text = collect_text(data)
     profile = detect_profile(text)
     domain = profile.get("domain") or "generic"
+    # 字幕里通常只有「涵盖 26 项研究」，作者与期刊在简介里；仅对文献抽取追加简介。
+    refs_text = text
+    desc = data.get("desc") or data.get("description") or ""
+    if _subtitle_full_text(data) and isinstance(desc, str) and desc.strip():
+        refs_text = text + "\n" + desc
+    doses = extract_doses(text, require_cue=False)
+    if domain in ("tutorial", "research"):
+        # 教學/科研裡的「398 個文件」「3 天」不是訓練劑量，避免污染步驟要點。
+        doses = [d for d in doses if d["kind"] not in ("个数", "天数")]
     fields = {
         "actions": extract_actions(text),
-        "doses": extract_doses(text, require_cue=False),
+        "doses": doses,
         "weekly_plan": extract_weekly_plan(text),
         "levels": extract_levels(text),
         "faq": extract_faq(collect_body_text(data)),
         "safety": extract_safety(text),
-        "refs": extract_refs(text),
+        "refs": extract_refs(refs_text),
     }
     specs = SECTION_SPECS.get(domain, SECTION_SPECS["generic"])
     hints = NARRATIVE_HINTS.get(domain, NARRATIVE_HINTS["generic"])
@@ -584,6 +714,40 @@ def _pick_by_priority(sents, patterns, skip_questions=True):
     return ""
 
 
+def _clean_action_doses(doses):
+    """Remove session durations and non-dose fragments from an action row."""
+    filtered = []
+    for d in doses:
+        raw = d.get("raw", "")
+        compact = raw.replace(" ", "")
+        # 「15 分钟」通常是整堂课时长，不是单个动作剂量
+        if d.get("kind") == "时长" and "分钟" in raw:
+            digits = re.search(r"\d+", raw)
+            if digits and int(digits.group()) >= 10:
+                continue
+        # 「到第十秒/到20秒」是动作过程描述，不是处方
+        if compact in ("十秒", "10秒") and "到第" in d.get("context", ""):
+            continue
+        filtered.append(d)
+    # 同组已有「五次/5次」等真实次数时，去掉提示语里的「一次」
+    non_single = [
+        d for d in filtered
+        if not (d.get("kind") == "次数" and d.get("raw", "").replace(" ", "") in ("一次", "1次"))
+    ]
+    if non_single:
+        filtered = non_single
+    # 去重，保留顺序
+    out = []
+    seen = set()
+    for d in filtered:
+        key = d.get("raw", "")
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(d)
+    return out
+
+
 def _render_actions(skeleton) -> str:
     text = skeleton.get("transcript", "")
     actions = skeleton["fields"]["actions"]
@@ -598,6 +762,7 @@ def _render_actions(skeleton) -> str:
             for s in all_sents:
                 if seg["name"] in s:
                     doses += extract_doses(s, require_cue=True)
+        doses = _clean_action_doses(doses)
         dose_txt = "；".join(d["raw"] for d in doses[:3]) or "（原文未给出明确剂量）"
         # 动作标题本身（"动作二：侧向跳。"）信息量太低，跳过
         long_sents = [s for s in sents if len(s) >= 12] or sents
@@ -758,13 +923,21 @@ def _render_narrative(key, skeleton) -> str:
 
 
 def _rights_body(data: dict) -> str:
-    """出处与版权段落（固定模板，措辞随是否有官方字幕微调）。"""
+    """Source-aware provenance/copyright block; non-video sources get no video wording."""
     url = data.get("url", "")
+    source = data.get("source", "")
     lines = []
     if url:
         lines.append(f"- **原始链接**：{url}")
-    lines.append("- **版权**：原作内容与演示画面的著作权归原作者与原频道所有；本文档仅为个人学习与私人参考。")
-    lines.append("- **搬运 / 译制**：若为译制或搬运版本而原版链接未经核实，须标注「未确认」，不得臆测链接。")
+    if source == "github":
+        lines.append("- **版权与授权**：仓库内容及代码版权归原作者所有；使用、修改与分发请遵守该仓库的 LICENSE。")
+        lines.append("- **使用范围**：本文档仅为个人学习与参考，不构成安全、合规或维护状况保证。")
+    elif source == "webpage":
+        lines.append("- **版权**：原文及相关素材版权归原作者与原站点所有；本文档仅为个人学习与私人参考。")
+        lines.append("- **引用**：如需引用，请回到原文核对措辞与上下文。")
+    else:
+        lines.append("- **版权**：原作内容与演示画面的著作权归原作者与原频道所有；本文档仅为个人学习与私人参考。")
+        lines.append("- **搬运 / 译制**：若为译制或搬运版本而原版链接未经核实，须标注「未确认」，不得臆测链接。")
     return "\n".join(lines)
 
 
@@ -802,27 +975,49 @@ def build_sections(skeleton: dict) -> list:
 def _is_asr(data: dict) -> bool:
     sub = data.get("subtitle") or {}
     if not isinstance(sub, dict):
-        return False
+        sub = {}
     hay = " ".join(str(sub.get(k, "")) for k in ("lan", "note", "source"))
-    return "ASR" in hay.upper() or "语音识别" in hay or "语音轉寫" in hay
+    return (
+        "ASR" in hay.upper()
+        or "语音识别" in hay
+        or "语音轉寫" in hay
+        or bool(data.get("asr_backend"))
+    )
 
 
 def _header_lines(data: dict, skeleton: dict) -> list:
-    """头部引用块各行（单独组装，避免模板里的条件换行被吃掉）。"""
+    """Build source-aware metadata lines; non-video sources must not get video fields."""
     owner = data.get("owner") or {}
     owner_name = owner.get("name", "") if isinstance(owner, dict) else ""
     duration_sec = int(data.get("duration_sec", 0) or 0)
     source = data.get("source", "")
+    video_sources = {"bilibili", "youtube", "xiaohongshu", "douyin", "weishi"}
+    source_labels = {
+        "bilibili": "B站视频",
+        "youtube": "YouTube 视频",
+        "xiaohongshu": "小红书视频",
+        "douyin": "抖音视频",
+        "weishi": "微视视频",
+        "github": "GitHub 仓库",
+        "webpage": "网页",
+    }
     lines = []
-    src_line = f"来源：{source}"
+    src_line = f"来源：{source_labels.get(source, source or '未知')}"
+    if source == "github" and data.get("full_name"):
+        src_line += f" · 仓库：{data['full_name']}"
+    if source == "webpage" and data.get("domain"):
+        src_line += f" · 域名：{data['domain']}"
     if owner_name:
-        src_line += f" · UP主：{owner_name}"
+        owner_label = "UP主" if source == "bilibili" else "频道" if source == "youtube" else "作者"
+        src_line += f" · {owner_label}：{owner_name}"
     lines.append(src_line)
     if data.get("url"):
         lines.append(f"原始链接：{data['url']}")
-    if data.get("pubdate"):
-        lines.append(f"发布时间：{data['pubdate']}（北京时间）")
-    lines.append(f"视频时长：{duration_sec // 60}分{duration_sec % 60}秒")
+    published = data.get("pubdate") or data.get("published") or ""
+    if published:
+        lines.append(f"发布时间：{published}" + ("（北京时间）" if source in video_sources else ""))
+    if source in video_sources and duration_sec > 0:
+        lines.append(f"视频时长：{duration_sec // 60}分{duration_sec % 60}秒")
     profile = skeleton.get("profile", {})
     if profile.get("label"):
         kw = profile.get("keywords") or []
@@ -831,13 +1026,50 @@ def _header_lines(data: dict, skeleton: dict) -> list:
             line += f"（关键词：{'、'.join(kw)}）"
         lines.append(line)
     sub = data.get("subtitle") or {}
-    if isinstance(sub, dict) and sub.get("available"):
-        lines.append(f"字幕来源：{sub.get('lan') or '官方字幕'}")
-    elif _is_asr(data):
-        lines.append("字幕来源：UP 主未提供官方字幕，本文档依据视频简介与音轨 AI 语音识别（ASR）转写整理")
-    else:
-        lines.append("字幕来源：UP 主未提供官方字幕，本文档依据视频简介、标签与公开资料整理（非视频原声转写）")
+    if not isinstance(sub, dict):
+        sub = {}
+    if source in video_sources:
+        if sub.get("available") and not _is_asr(data):
+            lines.append(f"字幕来源：{sub.get('lan') or '官方字幕'}")
+        elif _is_asr(data):
+            lines.append("内容依据：音轨 AI 语音识别（ASR）转写")
+        else:
+            lines.append("内容依据：未取得可用字幕或转写")
     return lines
+
+
+def _structured_disclaimer(data: dict) -> str:
+    """Keep the disclaimer specific to the source and what was actually extracted."""
+    version = data.get("version", "")
+    prefix = f"本文档由 url-extract v{version}（学术测试版）生成。"
+    source = data.get("source", "")
+    subtitle = data.get("subtitle") or {}
+    if not isinstance(subtitle, dict):
+        subtitle = {}
+    video_sources = {"bilibili", "youtube", "xiaohongshu", "douyin", "weishi"}
+
+    if source == "github":
+        return prefix + "内容依据仓库元数据与 README 自动整理；这不是完整的代码、安全性或维护状况审查，重要信息请核对仓库原文。"
+    if source == "webpage":
+        return prefix + "内容依据可擷取的网页正文整理；正文可能不完整或随页面更新，重要信息请回到原文核对。"
+    if source in video_sources:
+        if _is_asr(data):
+            return prefix + "内容依据音轨 AI 语音识别（ASR）转写整理，可能有用字或数字误识，且未必涵盖画面信息。"
+        if subtitle.get("available"):
+            return prefix + "内容依据可取得的字幕整理，未独立核实字幕中的事实，且可能未涵盖画面信息。"
+        return prefix + "未取得可用字幕或转写；若有外部资料补充，并非视频原声逐字内容。"
+    return prefix + "内容依据可取得的来源资料自动整理；重要信息请对照原始内容核实。"
+
+
+def _verification_line(data: dict) -> str:
+    source = data.get("source", "")
+    if source == "github":
+        return "如需正式参考，请核对仓库原文、授权及实际运行结果。"
+    if source == "webpage":
+        return "如需正式参考，请对照原始网页及其引用资料。"
+    if source in {"bilibili", "youtube", "xiaohongshu", "douyin", "weishi"}:
+        return "如需正式参考、引用或决策，请务必对照原始视频核实。"
+    return "如需正式参考、引用或决策，请务必对照原始来源核实。"
 
 
 def render_structured_markdown(data: dict, skeleton: dict = None) -> str:
@@ -857,9 +1089,8 @@ def render_structured_markdown(data: dict, skeleton: dict = None) -> str:
         "title": data.get("title", "") or data.get("full_name", "") or "未命名",
         "header_lines": _header_lines(data, skeleton),
         "version": data.get("version", ""),
-        "is_asr": _is_asr(data),
-        "subtitle_available": bool((data.get("subtitle") or {}).get("available")),
-        "no_transcript": not _is_asr(data) and not bool((data.get("subtitle") or {}).get("available")),
+        "disclaimer": _structured_disclaimer(data),
+        "verification_line": _verification_line(data),
         "sections": sections,
     }
     return tpl.render(**ctx)
@@ -871,6 +1102,13 @@ def skeleton_to_json(skeleton: dict) -> str:
 
 def _main(argv=None) -> int:
     import argparse
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure:
+            try:
+                reconfigure(encoding="utf-8", errors="replace")
+            except (AttributeError, ValueError):
+                pass
     ap = argparse.ArgumentParser(description="结构化骨架工具：读 result.json，输出骨架或结构化 Markdown")
     ap.add_argument("result", help="extract.py --output 产生的 result.json 路径")
     ap.add_argument("--markdown", action="store_true", help="输出结构化 Markdown（默认输出骨架 JSON）")

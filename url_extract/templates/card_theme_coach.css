@@ -1,0 +1,67 @@
+body.theme-coach {
+  --paper: #eef3ee;
+  --ink: #0d1a16;
+  --muted: #56645e;
+  --faint: #8b9a93;
+  --accent: #1b5c45;
+  --accent-ink: #efffd2;
+  --card: #ffffff;
+  --line: #d5e0d7;
+  --thumb-a: #163b2e;
+  --thumb-b: #2e7359;
+  --radius: 8px;
+  --sans: "Noto Sans CJK SC", "Microsoft YaHei", "PingFang SC", sans-serif;
+}
+
+body.theme-coach .sheet {
+  background:
+    linear-gradient(180deg, #eef3ee 0 68mm, #f7faf7 68mm);
+}
+body.theme-coach .masthead {
+  background: #0d1a16;
+  color: #f2f7f2;
+  padding: 5mm;
+  margin: -1mm -1mm 0;
+  border-radius: 10px;
+}
+body.theme-coach .eyebrow { color: #c9f26b; }
+body.theme-coach .title { color: #f5faf5; font-size: 30pt; }
+body.theme-coach .title em { color: #c9f26b; }
+body.theme-coach .subtitle { color: rgba(245,250,245,.68); }
+body.theme-coach .badge { background: #c9f26b; color: #0d1a16; border-radius: 999px; }
+body.theme-coach .badge.ghost { background: transparent; color: #e8f2e9; border-color: rgba(255,255,255,.25); }
+body.theme-coach .hero {
+  background: #123126;
+  color: #f2f7f2;
+  border: 0;
+  border-radius: 10px;
+  padding: 3.6mm 4.2mm;
+}
+body.theme-coach .hero-mark { background: #c9f26b; color: #0d1a16; border-radius: 8px; }
+body.theme-coach .hero-quote { color: #f5faf5; }
+body.theme-coach .hero-note { color: rgba(245,250,245,.65); }
+body.theme-coach .hero-stat { border-left-color: rgba(255,255,255,.18); }
+body.theme-coach .hero-stat strong { color: #c9f26b; }
+body.theme-coach .hero-stat small { color: rgba(245,250,245,.65); }
+body.theme-coach .exercise {
+  border: 0;
+  box-shadow: 0 1px 2px rgba(13,26,22,.06), 0 4px 12px rgba(13,26,22,.05);
+}
+body.theme-coach .thumb { border-radius: 6px; }
+body.theme-coach .dose {
+  background: #e7f8c9;
+  color: #173d2e;
+  border-left: 0;
+  border-radius: 4px;
+  padding: 1.2mm 2mm;
+}
+body.theme-coach .panel {
+  background: #ffffff;
+  border-top: 1.1mm solid #1b5c45;
+  border-radius: 8px;
+  box-shadow: 0 1px 2px rgba(13,26,22,.05);
+}
+body.theme-coach .panel h3 { color: #1b5c45; }
+body.theme-coach .notice { background: #0d1a16; color: #eef3ee; border-radius: 8px; }
+body.theme-coach .notice b { background: #c9f26b; color: #0d1a16; }
+body.theme-coach .footer { border-top-color: #cbd9ce; }

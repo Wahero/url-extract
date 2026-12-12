@@ -1,0 +1,52 @@
+body.theme-notebook {
+  --paper: #fbf5e9;
+  --ink: #2f332b;
+  --muted: #7a7568;
+  --faint: #a59d8b;
+  --accent: #3f6b57;
+  --accent-ink: #f7fbf5;
+  --card: #fffdf7;
+  --line: #e3d9c7;
+  --thumb-a: #cbd9c4;
+  --thumb-b: #8fae99;
+  --radius: 12px;
+  --serif: "Noto Serif CJK SC", "Songti SC", "SimSun", serif;
+}
+
+body.theme-notebook .sheet {
+  background:
+    radial-gradient(circle at 92% 4%, rgba(63,107,87,.08), transparent 24%),
+    repeating-linear-gradient(180deg, transparent 0 7.6mm, rgba(63,107,87,.035) 7.6mm 7.8mm),
+    var(--paper);
+}
+body.theme-notebook .masthead { border-bottom: .45mm dashed #c9bb9f; padding-bottom: 3mm; }
+body.theme-notebook .title { font-family: var(--serif); font-size: 29pt; font-weight: 700; }
+body.theme-notebook .title em { color: var(--accent); font-style: italic; }
+body.theme-notebook .badge { background: #e7efe4; color: #2f4f40; border-radius: 999px; }
+body.theme-notebook .badge.ghost { background: transparent; border-color: #c9bb9f; }
+body.theme-notebook .hero {
+  background: #eef3ea;
+  border: .35mm dashed #c4d3c2;
+  border-radius: 14px;
+}
+body.theme-notebook .hero-mark { background: #3f6b57; border-radius: 12px; }
+body.theme-notebook .hero-quote { font-size: 12.2pt; }
+body.theme-notebook .exercise {
+  border: 0;
+  box-shadow: 0 1px 2px rgba(60,50,30,.04), 0 5px 16px rgba(60,50,30,.045);
+  border-radius: 12px;
+}
+body.theme-notebook .thumb { border-radius: 9px; }
+body.theme-notebook .dose {
+  background: #e7efe4;
+  border-left: 0;
+  border-radius: 7px;
+  color: #2f4f40;
+  font-family: var(--sans);
+  font-size: 9.6pt;
+}
+body.theme-notebook .dose small { color: #6f7f73; }
+body.theme-notebook .panel { background: #f4efe2; border-top: 0; border-radius: 12px; }
+body.theme-notebook .panel h3 { color: #3f6b57; }
+body.theme-notebook .notice { background: #3f6b57; color: #f7fbf5; border-radius: 10px; }
+body.theme-notebook .footer { border-top-color: #d8ccb6; }

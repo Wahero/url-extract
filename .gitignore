@@ -18,3 +18,9 @@ dist/
 .coverage
 .coverage.*
 htmlcov/
+
+# 訓練卡原型產物（含第三方影片畫面，不進 repo）
+prototypes/training-card/rendered/card-B-real/
+prototypes/training-card/rendered/card-B-auto/
+prototypes/training-card/rendered/**/*.pdf
+prototypes/training-card/rendered/**/card_img/

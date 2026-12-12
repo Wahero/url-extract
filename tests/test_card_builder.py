@@ -1,6 +1,7 @@
-"""card_builder v1.0.0 单元测试（训练卡功能）"""
+"""card_builder v1.1.0 单元测试（训练卡功能）"""
 import os
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -177,3 +178,75 @@ def test_notice_mentions_personal_use_and_non_commercial():
 def test_render_html_escapes_missing_keys():
     html = cb.render_card_html({'title': 'T'})
     assert '不可商用' in html
+
+
+def test_card_style_normalization():
+    assert cb.normalize_card_style('A') == 'editorial'
+    assert cb.normalize_card_style('b') == 'coach'
+    assert cb.normalize_card_style('C') == 'notebook'
+    assert cb.normalize_card_style('swiss') == 'swiss'
+    assert cb.normalize_card_style('') == 'coach'
+    assert cb.normalize_card_style('unknown') == 'coach'
+
+
+def test_card_style_cli_flags():
+    src = Path(cb.__file__).read_text(encoding='utf-8')
+    assert "'--card-style'" in src
+    assert "choices=['A', 'B', 'C', 'D']" in src
+    assert "default=CARD_STYLE_DEFAULT" in src
+
+
+def test_extract_records_card_style():
+    import extract
+    src = Path(extract.__file__).read_text(encoding='utf-8')
+    assert "'style': args.card_style.lower()" in src
+    assert "'--card-style'" in src
+
+
+def test_default_card_style_is_coach():
+    html = cb.render_card_html({'title': 'T'})
+    assert 'class="theme-coach"' in html
+    assert 'card_theme_coach.css' not in html  # CSS is inlined
+    assert '--accent: #1b5c45' in html
+
+
+def test_all_card_styles_render_full_content():
+    ctx = {
+        'title': '测试卡',
+        'title_accent': '卡',
+        'subtitle': '6 个动作 · 零器械',
+        'eyebrow': 'TRAINING CARD / TEST',
+        'badges': [{'text': '每周 3 次'}, {'text': '12 周', 'ghost': True}],
+        'hero_image': '',
+        'hero_quote': '“一句话结论。”',
+        'hero_note': '说明文字。',
+        'hero_stat': '7/10',
+        'hero_stat_label': '强度',
+        'hero_mark': 'ISO',
+        'exercises': [{
+            'name': '俯卧撑', 'en': 'PUSH-UP', 'goal': '推力',
+            'dose': '4 组 × 20–30 秒', 'dose_note': '组间 1 分钟',
+            'points': ['要点一', '要点二'], 'advance': '进阶说明', 'image': '',
+        }],
+        'tips': ['要点'], 'tips_title': '执行要点', 'warn': '注意',
+        'plan': [{'day': '周一', 'text': '俯卧撑'}],
+        'levels': [{'range': '< 15 秒', 'text': '跪姿开始'}],
+        'source_lines': ['<b>来源</b>：测试'],
+    }
+    for style, theme in [('A', 'editorial'), ('B', 'coach'), ('C', 'notebook'), ('D', 'swiss')]:
+        html = cb.render_card_html(ctx, style=style)
+        assert f'class="theme-{theme}"' in html
+        assert '俯卧撑' in html
+        assert '本周安排' in html
+        assert '自测等级' in html
+        assert '使用声明' in html
+        assert '--accent:' in html
+        assert 'TRAINING CARD / TEST' in html
+        assert '剂量与研究数字均为视频转述' in html
+
+
+def test_extract_card_auto_uses_structured_content():
+    import extract
+    src = Path(extract.__file__).read_text(encoding='utf-8')
+    assert 'from .card_content import build_card_content' in src
+    assert 'build_card_content(data)' in src

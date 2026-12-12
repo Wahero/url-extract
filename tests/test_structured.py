@@ -153,6 +153,153 @@ def test_extract_refs():
     assert any("斯堪的纳维亚" in r["journal"] for r in refs)
 
 
+def test_trial_count_is_not_split_into_single_digits():
+    refs = st.extract_refs("一项涵盖26项研究的综述发现，静止保持能练出力量。")
+    assert any(r["note"] == "涵盖 26 项研究" for r in refs)
+    assert all(r["note"] != "涵盖 2 项6" for r in refs)
+
+
+# ============================================================
+# 字幕优先与字幕式表述
+# ============================================================
+
+def test_collect_text_prefers_subtitle_over_description():
+    data = _data(desc="简介里的旧提纲，不应重复进入骨架。")
+    text = st.collect_text(data)
+    assert "简介里的旧提纲" not in text
+    assert "俯卧撑最低点" in text
+
+
+def test_collect_body_text_prefers_subtitle_for_faq():
+    data = _data(desc="能替代吗？会变太壮吗？")
+    body = st.collect_body_text(data)
+    assert "能替代吗" not in body
+    assert "等长保持能替代负重吗" in body
+
+
+def test_extract_actions_from_subtitle_lines():
+    text = (
+        "第一个保持动作\n俯卧撑最低点\n"
+        "第二个动作深度分腿蹲\n"
+        "第三个保持动作\n拼尽全力去推或拉一个动不了的物体\n这叫克服式等长训练\n"
+        "第六个保持动作\nL字支撑\n"
+    )
+    names = [a["name"] for a in st.extract_actions(text)]
+    assert "俯卧撑最低点" in names
+    assert "深度分腿蹲" in names
+    assert "克服式等长训练" in names
+    assert "L字支撑" in names
+
+
+def test_extract_doses_supports_chinese_numerals():
+    doses = st.extract_doses("做四组20~30秒的保持，每组之间休息一分钟。", require_cue=True)
+    assert any("四组20~30秒" in d["raw"] for d in doses)
+    doses = st.extract_doses("每条腿20~30秒做四轮。", require_cue=True)
+    assert any(d["raw"] == "四轮" for d in doses)
+
+
+def test_extract_weekly_plan_from_subtitle_lines():
+    plan = st.extract_weekly_plan(
+        "周一俯卧撑底部保持\n周二休息\n周三力量日\n周四休息\n周五重复周一的训练\n"
+    )
+    days = [p["day"] for p in plan]
+    assert days == ["周一", "周二", "周三", "周四", "周五"]
+    assert plan[0]["content"] == "俯卧撑底部保持"
+
+
+def test_extract_faq_without_question_marks():
+    faq = st.extract_faq(
+        "等长保持能替代负重吗\n不能完全替代\n"
+        "可以每天练吗\n轻度可以，高强度每周3到4次\n"
+    )
+    qs = [f["question"] for f in faq]
+    assert "等长保持能替代负重吗" in qs
+    assert "可以每天练吗" in qs
+    assert any("不能完全替代" in f["answer"] for f in faq)
+
+
+def test_extract_faq_does_not_treat_statement_with_shenme_as_question():
+    faq = st.extract_faq("最后我会告诉你这个时间意味着什么\n做四组20到30秒\n")
+    assert faq == []
+
+
+def test_extract_faq_deduplicates_and_caps():
+    text = "\n".join([f"问题{i}吗\n回答{i}" for i in range(1, 13)] + ["问题1吗\n回答1"])
+    faq = st.extract_faq(text)
+    assert len(faq) <= st.MAX_FAQ
+    assert len({f["question"] for f in faq}) == len(faq)
+
+
+def test_extract_levels_uses_nearby_context_and_clean_threshold():
+    levels = st.extract_levels(
+        "计时不到15秒\n每次保持都从跪姿开始\n"
+        "再逐步提升15~30秒\n你大约在平均水平\n"
+        "30~60秒算很强了\n那就背上背包\n"
+        "每条腿20~30秒做四轮\n背个背包来增加难度\n"
+    )
+    thresholds = [lv["threshold"] for lv in levels]
+    assert "不到15秒" in thresholds
+    assert "15~30秒" in thresholds
+    assert "30~60秒" in thresholds
+    assert "每条腿20~30秒做四轮" not in thresholds
+
+
+def test_extract_safety_merges_adjacent_fragments():
+    items = st.extract_safety(
+        "发力时呼气\n千万别憋气\n如果关节疼\n就立刻停止\n"
+        "另外如果你未满18岁\n跳过全力推\n所有动作都保持中等强度\n"
+    )
+    joined = " ".join(items)
+    assert 1 <= len(items) <= 6
+    assert "呼气" in joined and "憋气" in joined
+    assert "关节疼" in joined and "立刻停止" in joined
+    assert "未满18岁" in joined and "跳过全力推" in joined
+    assert not any(x.strip() == "就立刻停止" for x in items)
+
+
+def test_clean_action_doses_removes_session_and_single_rep():
+    doses = [
+        {"kind": "时长", "raw": "15 分钟", "context": "每次约15分钟"},
+        {"kind": "次数", "raw": "一次", "context": "这是一次"},
+        {"kind": "次数", "raw": "五次", "context": "做五次"},
+        {"kind": "秒数", "raw": "十秒", "context": "到第十秒"},
+        {"kind": "组×秒", "raw": "四组20~30秒", "context": "做四组20~30秒"},
+    ]
+    cleaned = st._clean_action_doses(doses)
+    raws = [d["raw"] for d in cleaned]
+    assert "15 分钟" not in raws
+    assert "一次" not in raws
+    assert "十秒" not in raws
+    assert "五次" in raws
+    assert "四组20~30秒" in raws
+
+
+def test_tutorial_doses_exclude_file_counts():
+    data = {
+        "source": "bilibili",
+        "title": "如何清理仓库文档",
+        "desc": "第一步盘点 398 个文件，删除 309 个文档，再跑 CI 和 lint。",
+        "subtitle": {"available": False},
+        "tags": ["教程", "安装", "配置"],
+    }
+    sk = st.build_skeleton(data)
+    assert sk["domain"] == "tutorial"
+    assert all(d["raw"] not in ("398 个", "309 个") for d in sk["fields"]["doses"])
+
+
+def test_faq_skips_narrative_leadins():
+    faq = st.extract_faq("有人用完之后呢\n说效果很好\n那我们怎么样去清理呢\n先盘点\n")
+    assert all(not f["question"].startswith(("有人", "那我们")) for f in faq)
+
+
+def test_extract_levels_from_subtitle_lines():
+    levels = st.extract_levels("计时不到15秒\n15到30秒\n30到60秒\n坚持超过一分钟\n")
+    joined = " ".join(lv["threshold"] for lv in levels)
+    assert "不到15秒" in joined
+    assert "超过一分钟" in joined
+
+
+
 # ============================================================
 # 骨架与渲染
 # ============================================================
@@ -205,6 +352,27 @@ def test_render_markdown_official_subtitle_declaration():
     assert "AI 语音识别（ASR）" not in md
 
 
+def test_non_video_structured_header_has_no_video_metadata_or_disclaimer():
+    data = {
+        "source": "github",
+        "full_name": "example/research-guide",
+        "title": "研究指南",
+        "url": "https://github.com/example/research-guide",
+        "description": "一份科研方法指南，包含研究设计与数据分析步骤。",
+        "content_markdown": "研究方法与数据分析的说明。",
+        "version": "2.10.0",
+    }
+    md = st.render_structured_markdown(data)
+    assert "GitHub 仓库" in md
+    assert "视频时长" not in md
+    assert "字幕来源" not in md
+    assert "视频无字幕" not in md
+    assert "仓库：example/research-guide" in md
+    assert "原频道" not in md
+    assert "演示画面" not in md
+    assert "LICENSE" in md
+
+
 def test_narrative_slots_have_todo_and_anchors():
     md = st.render_structured_markdown(_data())
     assert "TODO(结构化叙述)" in md
@@ -249,11 +417,58 @@ def test_full_mode_has_overview_table():
 def test_local_sink_uses_refined_suffix(tmp_path):
     d = _data()
     d["refined"] = True
+    final_md = tmp_path / "final.md"
+    final_md.write_text("# 已完成的精炼摘要\n\n## 一句话结论\n内容已核对。", encoding="utf-8")
     sink = extract.LocalMarkdownSink(str(tmp_path))
-    assert sink.upload(d, "https://example.com")
-    files = list(tmp_path.glob("*.md"))
+    assert sink.upload(d, "https://example.com", str(final_md))
+    files = [p for p in tmp_path.glob("*.md") if p.name != "final.md"]
     assert len(files) == 1
     assert files[0].name.endswith("_精炼.md")
+
+
+def test_local_sink_rejects_refined_draft(tmp_path):
+    d = _data()
+    d["refined"] = True
+    sink = extract.LocalMarkdownSink(str(tmp_path))
+    assert not sink.upload(d, "https://example.com")
+    assert list(tmp_path.glob("*.md")) == []
+
+
+def test_final_markdown_validator_rejects_structured_placeholders():
+    try:
+        extract._validate_final_markdown("## 摘要\n\n<!-- TODO(结构化叙述): 补写 -->")
+    except ValueError as exc:
+        assert "unfinished structured draft" in str(exc)
+    else:
+        raise AssertionError("unfinished structured draft should be rejected")
+
+
+def test_ima_raw_refuses_generated_structured_draft(monkeypatch):
+    class FakeIma:
+        uploaded = False
+
+        def find_kb_by_name(self, _name):
+            return {"id": "test-kb"}
+
+        def upload_markdown_to_kb(self, *_args):
+            self.uploaded = True
+            return {"code": 0}
+
+    client = FakeIma()
+    monkeypatch.setattr(extract, "_get_ima_client", lambda: client)
+    data = {
+        "source": "github",
+        "full_name": "example/research-guide",
+        "title": "科研研究指南",
+        "url": "https://github.com/example/research-guide",
+        "description": "研究方法与实验数据分析，论文研究指南。",
+        "content_markdown": "研究方法与数据分析的说明。",
+        "version": "2.10.0",
+        "refined": True,
+    }
+
+    assert not extract._upload_to_ima_raw(data, data["url"])
+    assert not client.uploaded
 
 
 def test_local_sink_concise_suffix_unchanged(tmp_path):

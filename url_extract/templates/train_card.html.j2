@@ -2,120 +2,117 @@
 <html lang="zh-Hans"><head><meta charset="utf-8">
 <title>{{ title }}</title>
 <style>
-  @page { size: A4 portrait; margin: 7mm 8mm 6mm 8mm; }
-  * { box-sizing: border-box; margin: 0; padding: 0; }
-  body {
-    font-family: "Noto Sans CJK SC", "Noto Sans CJK JP", "WenQuanYi Zen Hei", sans-serif;
-    color: #16202b; -webkit-print-color-adjust: exact; print-color-adjust: exact;
-    font-size: 10pt; line-height: 1.45;
-  }
-  .head { display: flex; justify-content: space-between; align-items: flex-end;
-          border-bottom: 2.2pt solid #16202b; padding-bottom: 3pt; }
-  .title { font-size: 25pt; font-weight: 800; letter-spacing: .5pt; line-height: 1.05; }
-  .title span { color: #e2574c; }
-  .sub { font-size: 9.8pt; color: #4a5764; margin-top: 2.5pt; }
-  .badges { text-align: right; }
-  .badge { display: inline-block; background: #16202b; color: #fff; font-size: 9.4pt;
-           font-weight: 700; padding: 2.4pt 6pt; border-radius: 2.5pt; letter-spacing: .3pt; }
-  .badge.alt { background: #e2574c; }
-  .hero { display: flex; align-items: center; gap: 9pt; margin: 6pt 0 7pt;
-          border: .6pt solid #d9dee4; padding: 4pt; background: #f7f9fb; }
-  .hero img { width: 74mm; height: 21mm; object-fit: cover; object-position: center 42%;
-              border-radius: 1.5pt; }
-  .hero .txt { flex: 1; }
-  .hero .q { font-size: 11pt; font-weight: 700; margin-bottom: 1.5pt; }
-  .hero .q em { color: #e2574c; font-style: normal; }
-  .hero .note { font-size: 8.6pt; color: #55616d; }
-  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 5pt; }
-  .card { border: .6pt solid #d9dee4; border-radius: 3pt; overflow: hidden; }
-  .card img { width: 100%; height: 30mm; object-fit: cover; display: block; }
-  .in { padding: 5pt 6pt 6pt; }
-  .hd { display: flex; align-items: baseline; gap: 4pt; margin-bottom: 2pt; }
-  .no { background: #e2574c; color: #fff; font-weight: 800; font-size: 10.5pt;
-        width: 15pt; height: 15pt; border-radius: 50%; text-align: center;
-        line-height: 15pt; flex: none; }
-  .nm { font-size: 13pt; font-weight: 800; }
-  .en { font-size: 8pt; color: #8a949f; letter-spacing: .3pt; }
-  .goal { font-size: 8.8pt; color: #45525e; margin: 1.5pt 0 3pt; }
-  .dose { background: #16202b; color: #fff; font-size: 9.4pt; font-weight: 700;
-          padding: 2.6pt 5pt; border-radius: 2pt; margin-bottom: 3pt; }
-  ul { list-style: none; }
-  li { font-size: 8.9pt; padding-left: 8.5pt; position: relative; margin-bottom: 1.6pt; }
-  li:before { content: "\25B8"; position: absolute; left: 0; color: #e2574c; }
-  li b { font-weight: 700; }
-  .up { margin-top: 3.5pt; padding-top: 3pt; border-top: .5pt dashed #ccd3da;
-        font-size: 8.6pt; color: #3c6e5a; }
-  .up b { color: #2f5b49; }
-  .panel { border: .6pt solid #16202b; border-radius: 3pt; padding: 5pt 6pt; background: #fbfcfd; }
-  .panel h3 { font-size: 12pt; font-weight: 800; margin-bottom: 3pt;
-              padding-bottom: 2pt; border-bottom: 1pt solid #16202b; }
-  .panel li { font-size: 9pt; margin-bottom: 2.6pt; }
-  .warn { margin-top: 4pt; padding: 4pt 5pt; background: #fdf0ef;
-          border-left: 2.2pt solid #e2574c; font-size: 9pt; border-radius: 1.5pt; }
-  .foot { margin-top: 7pt; padding-top: 4pt; border-top: .6pt solid #d9dee4;
-          font-size: 7.6pt; color: #6b7681; line-height: 1.42; }
-  .foot b { color: #3c4854; }
-  .notice { margin-top: 3pt; padding: 4pt 6pt; background: #16202b; color: #fff;
-            border-radius: 2.5pt; font-size: 8.6pt; font-weight: 700; letter-spacing: .2pt; }
-  .notice .lbl { background: #e2574c; padding: 1pt 4pt; border-radius: 1.5pt;
-                 margin-right: 4pt; font-size: 8.2pt; }
-</style></head><body>
+{% include 'card_base.css' %}
+{% include 'card_theme_' + card_style + '.css' %}
+</style></head>
+<body class="theme-{{ card_style }}">
+<main class="sheet">
 
-<div class="head">
-  <div>
-    <div class="title">{{ title }}{% if title_accent %}<span>{{ title_accent }}</span>{% endif %}</div>
-    <div class="sub">{{ subtitle }}</div>
-  </div>
-  <div class="badges">
-    {% for b in badges %}<div class="badge{% if loop.first and b.alt %} alt{% endif %}">{{ b.text }}</div>{% if not loop.last %}<div style="height:3pt"></div>{% endif %}{% endfor %}
-  </div>
-</div>
-
-{% if hero_image %}
-<div class="hero">
-  <img src="{{ hero_image }}" alt="">
-  <div class="txt">
-    <div class="q">{{ hero_quote }}</div>
-    <div class="note">{{ hero_note }}</div>
-  </div>
-</div>
-{% endif %}
-
-<div class="grid">
-{% for ex in exercises %}
-  <div class="card">
-    {% if ex.image %}<img src="{{ ex.image }}" alt="{{ ex.name }}">{% endif %}
-    <div class="in">
-      <div class="hd"><span class="no">{{ loop.index }}</span><span class="nm">{{ ex.name }}</span>{% if ex.en %}<span class="en">{{ ex.en }}</span>{% endif %}</div>
-      {% if ex.goal %}<div class="goal">{{ ex.goal }}</div>{% endif %}
-      {% if ex.dose %}<div class="dose">{{ ex.dose }}</div>{% endif %}
-      <ul>
-        {% for p in ex.points %}<li>{{ p }}</li>{% endfor %}
-      </ul>
-      {% if ex.advance %}<div class="up"><b>进阶：</b>{{ ex.advance }}</div>{% endif %}
+  <header class="masthead">
+    <div class="masthead-main">
+      <div class="eyebrow">{{ eyebrow | default('TRAINING CARD / 训练卡') }}</div>
+      <h1 class="title">{{ title }}{% if title_accent %}<br><em>{{ title_accent }}</em>{% endif %}</h1>
+      {% if subtitle %}<p class="subtitle">{{ subtitle }}</p>{% endif %}
     </div>
-  </div>
-{% endfor %}
+    {% if badges %}
+    <div class="badges">
+      {% for b in badges %}<span class="badge{% if b.ghost or b.alt %} ghost{% endif %}">{{ b.text }}</span>{% endfor %}
+    </div>
+    {% endif %}
+  </header>
 
-{% if tips %}
-  {% set ex_n = exercises|length %}
-  <div class="panel"{% if ex_n % 2 == 0 %} style="grid-column:1 / -1"{% endif %}>
-    <h3>{{ tips_title }}</h3>
-    <ul>
-      {% for t in tips %}<li>{{ t }}</li>{% endfor %}
-    </ul>
-    {% if warn %}<div class="warn">{{ warn }}</div>{% endif %}
-  </div>
-{% endif %}
-</div>
+  {% if hero_quote or hero_note or hero_image %}
+  <section class="hero{% if not hero_stat %} no-stat{% endif %}">
+    {% if hero_image %}
+      <div class="hero-mark has-image"><img src="{{ hero_image }}" alt=""></div>
+    {% else %}
+      <div class="hero-mark">{{ hero_mark | default('ISO') }}</div>
+    {% endif %}
+    <div class="hero-text">
+      {% if hero_quote %}<p class="hero-quote">{{ hero_quote }}</p>{% endif %}
+      {% if hero_note %}<p class="hero-note">{{ hero_note }}</p>{% endif %}
+    </div>
+    {% if hero_stat %}
+    <div class="hero-stat">
+      <strong>{{ hero_stat }}</strong>
+      {% if hero_stat_label %}<small>{{ hero_stat_label }}</small>{% endif %}
+    </div>
+    {% endif %}
+  </section>
+  {% endif %}
 
-<div class="notice"><span class="lbl">使用声明</span>{{ personal_use_notice }}</div>
+  {% if exercises %}
+  <section class="exercise-grid" aria-label="训练动作">
+    {% for ex in exercises %}
+    <article class="exercise">
+      <div class="thumb" aria-hidden="true">
+        {% if ex.image %}<img src="{{ ex.image }}" alt="">{% endif %}
+        <span class="thumb-no">{{ '%02d' % loop.index }}</span>
+        {% if not ex.image %}<span class="thumb-label">动作图 / FRAME</span>{% endif %}
+      </div>
+      <div class="exercise-body">
+        <div class="exercise-top">
+          <span class="num">{{ '%02d' % loop.index }}</span>
+          <h2 class="name">{{ ex.name }}</h2>
+          {% if ex.en %}<span class="en">{{ ex.en }}</span>{% endif %}
+        </div>
+        {% if ex.goal %}<p class="goal">{{ ex.goal }}</p>{% endif %}
+        {% if ex.dose %}<p class="dose">{{ ex.dose }}{% if ex.dose_note %}<small>{{ ex.dose_note }}</small>{% endif %}</p>{% endif %}
+        <ul class="points">
+          {% for p in ex.points or [] %}<li>{{ p }}</li>{% endfor %}
+        </ul>
+        {% if ex.advance %}<p class="advance"><b>进阶：</b>{{ ex.advance }}</p>{% endif %}
+      </div>
+    </article>
+    {% endfor %}
+  </section>
+  {% endif %}
 
-<div class="foot">
-  {% for line in source_lines %}{{ line }}<br>{% endfor %}
-  <b>版权</b>：{{ copyright_notice }}<br>
-  <b>声明</b>：本卡片由 url-extract v{{ version }} 生成。剂量与研究数字均为视频转述，未独立核验原始文献。
-  <b>正式使用或引用前请对照原视频与原始文献核实。</b>本工具请勿用于生产环境。
-</div>
+  {% set has_plan = plan and plan|length %}
+  {% set has_levels = levels and levels|length %}
+  <section class="bottom{% if has_plan and has_levels %}{% elif has_plan or has_levels %} two{% else %} one{% endif %}">
+    {% if tips %}
+    <div class="panel">
+      <h3>{{ tips_title | default('执行要点') }}</h3>
+      <ul>{% for t in tips %}<li>{{ t }}</li>{% endfor %}</ul>
+      {% if warn %}<p class="warn">{{ warn }}</p>{% endif %}
+    </div>
+    {% endif %}
+    {% if has_plan %}
+    <div class="panel">
+      <h3>{{ plan_title | default('本周安排') }}</h3>
+      <ul class="plan">
+        {% for p in plan %}
+        {% if p is mapping %}<li><span class="day">{{ p.day }}</span><span>{{ p.text }}</span></li>
+        {% else %}<li><span class="day">{{ p[0] }}</span><span>{{ p[1] }}</span></li>{% endif %}
+        {% endfor %}
+      </ul>
+    </div>
+    {% endif %}
+    {% if has_levels %}
+    <div class="panel">
+      <h3>{{ levels_title | default('自测等级') }}</h3>
+      <ul class="levels">
+        {% for lv in levels %}
+        {% if lv is mapping %}<li><span class="range">{{ lv.range }}</span><span>{{ lv.text }}</span></li>
+        {% else %}<li><span class="range">{{ lv[0] }}</span><span>{{ lv[1] }}</span></li>{% endif %}
+        {% endfor %}
+      </ul>
+    </div>
+    {% endif %}
+  </section>
 
+  <div class="notice"><b>使用声明</b><span>{{ personal_use_notice }}</span></div>
+
+  <footer class="footer">
+    <div>
+      {% for line in source_lines %}{{ line|safe }}<br>{% endfor %}
+      <b>版权：</b>{{ copyright_notice }}
+    </div>
+    <div class="fine">
+      <b>声明：</b>{{ card_disclaimer | default('剂量与研究数字均为视频转述，未独立核验原始文献；正式使用或引用前请对照原视频与原始文献核实。本工具请勿用于生产环境。', true) }}
+    </div>
+  </footer>
+
+</main>
 </body></html>

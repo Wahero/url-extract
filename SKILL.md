@@ -8,7 +8,7 @@ allowed-tools: Read, Write, Bash, WebSearch
 
 # URL Extract — 通用内容精华抽取
 
-把任何链接变成一篇干净、结构化的 Markdown 精华文档。**支持 7 种来源**：B 站视频、YouTube、小红书、抖音、GitHub 仓库、一般网页、腾讯微视。**`--ima-raw` 上传完整 Markdown 到 IMA「RAW」知识库；`--ima-raw-md` 支持外部 Markdown 文件优先上传。**
+把任何链接变成结构化 Markdown 草稿或精华文档。**支持 7 种来源**：B 站视频、YouTube、小红书、抖音、GitHub 仓库、一般网页、腾讯微视。**精炼模式必须由 Agent 补完并验证后才能写入本机／IMA；`--ima-raw-md` 用于提供最终 Markdown。**
 
 > ⚠️ **学术测试版（Academic Preview）** — 当视频无字幕时，部分要点来自社区资料整合而非视频原声。正式参考请对照原始视频核实。
 
@@ -16,7 +16,7 @@ allowed-tools: Read, Write, Bash, WebSearch
 
 | 调用形式 | 行为 |
 |---|---|
-| `/url-extract 精华，<URL>` | **精炼结构化模式（v2.10 默认）**：脚本抽可判定字段 + 模型写叙述，产出表格化要点文档；不含完整转写、不留转写档案 |
+| `/url-extract 精华，<URL>` | **精炼结构化模式（v2.10 默认）**：脚本抽字段，Agent 补写叙述；不含完整转写。直接 CLI 的 `--md` 是待补写草稿，不是最终成品 |
 | `/url-extract 精华，完整，<URL>` | **完整模式**：结构化精华文档（概览 + 内容 + 评论 + 参考资料 + 重要声明），即 v2.9 之前的默认行为 |
 | `/url-extract 精华，精简，<URL>` | **旧版纯裁剪**（兼容开关）：只保留内容主体 + 末尾「重要声明」，省略概览表 / 评论 / 参考资料等其余章节 |
 | `/url-extract 精华，精简，<URL>` ＋ 上传 IMA | 上传**精简版**到 IMA「RAW」知识库 |
@@ -28,6 +28,7 @@ allowed-tools: Read, Write, Bash, WebSearch
 
 **v2.10 变更**：**默认输出从「完整版」改为「精炼结构化版」**。
 脚本层：`extract.py` 不带任何模式开关时即走 `--refined`；需要完整版请显式加 `--full`。
+独立 CLI 的 `--md` 会为命中题材输出带 TODO／原文锚点的草稿；`--local-out` 与 `--ima-raw` 会拒绝这类草稿。补写后请以 `--ima-raw-md <最终文件>` 提供成品。
 CLI 等价写法：
 
 ```bash
@@ -69,9 +70,9 @@ python3 extract.py "https://b23.tv/xxx" --sessdata "你的SESSDATA" --wbi-sign o
 
 | 来源 | 检测规则 | 抽取方式 |
 |---|---|---|
-| **B站视频** | `bilibili.com` / `b23.tv` / `BV号` | 公共 API（视频信息/标签/字幕/评论）；SESSDATA cookie + wbi 签名 + tenacity 风控重试 |
+| **B站视频** | `bilibili.com` / `b23.tv` / `BV号` | 公共 API（视频信息/标签/字幕/评论）；官方字幕不可用时自动尝试 OpenCLI 自动字幕；SESSDATA cookie + wbi 签名 + tenacity 风控重试 |
 | **YouTube 视频** | `youtube.com/watch?v=` / `youtu.be/` | yt-dlp dump-json + 字幕（推荐装 yt-dlp），无 yt-dlp 时降级到 noembed.com 公开代理 |
-| **小红书笔记** | `xiaohongshu.com/discovery/item/` / `xhslink.com` / `xhslink.cn` | 短链重定向 → 视频 CDN 直链 → ffmpeg → Apple Speech 转写（**v2.6 无需登录拿到完整转写**）；图文笔记降级到 item_id 元信息 |
+| **小红书笔记** | `xiaohongshu.com/discovery/item/` / `xhslink.com` / `xhslink.cn` | 视频笔记尽力尝试 CDN→ASR；平台链路可能变化，失败会标记 partial；图文笔记可能仅有基础信息 |
 | **抖音视频** | `douyin.com/video/` / `v.douyin.com` / `iesdouyin.com` | 长链直接解析 video_id（无签名拿不到内容，强提示 WebSearch 补充） |
 | **GitHub 仓库** | `github.com` | gh CLI → REST API → defuddle 三级降级 |
 | **腾讯微视** | `weishi.qq.com` / 微信插件链接 | 微信 UA 模拟 + WebSearch 补充 |
@@ -92,13 +93,15 @@ python3 extract.py "<链接>" --output /tmp/extract_result.json
 读取 JSON 后按 `source` 字段走不同补充策略：
 
 #### B站视频
-- `subtitle.available=true` → 用 `subtitle.full_text` 作为核心素材
-- `subtitle.available=false` → 用 WebSearch 搜索同标题社区文章 → defuddle 抓正文 → 整合还原；或 agent 自行生成完整 Markdown 后通过 `--ima-raw-md` 上传
+- `subtitle.available=true` → 用 `subtitle.full_text` 作为核心素材；若 `subtitle.source=opencli-auto`，必须标注「自动字幕，非官方」
+- `subtitle.available=false` → 脚本已尝试 OpenCLI 仍失败时，才用 WebSearch 搜索同标题社区文章 → defuddle 抓正文 → 整合还原；或 agent 自行生成完整 Markdown 后通过 `--ima-raw-md` 上传
+
+**OpenCLI 字幕 fallback**：官方字幕不可用且 PATH / `OPENCLI_BIN` 能找到 `opencli` 时，脚本自动执行 `opencli bilibili subtitle <BV> -f json`；`BILI_OPENCLI_SUBTITLE=0` 可关闭，`BILI_OPENCLI_TIMEOUT` 默认 60 秒。OpenCLI 需要桌面 Chrome 登录态；失败不影响主流程。
 
 **B站风控缓解**（推荐配置,生产环境必看）
 
-- **症状**：extract 报 `BilibiliRiskControlError (code=-352/-412/-101)` 表明 IP 触发 B 站风控，3 次重试后仍失败
-- **根因**：未登录 IP 高频请求被 B 站风控
+- **症状**：extract 报 `BilibiliRiskControlError (code=-352/-412/-101)` 或 `HTTP 412`，表明 IP 触发 B 站风控；`BilibiliTransientError (HTTP 429/5xx)` 表示限流或上游暂时不可用
+- **根因**：未登录 IP 高频请求被 B 站风控；429/5xx 多为平台限流或暂时故障
 - **解法**（三选一）:
   1. **注入 SESSDATA cookie**（最有效）：
      ```bash
@@ -115,7 +118,9 @@ python3 extract.py "<链接>" --output /tmp/extract_result.json
      python3 extract.py "https://b23.tv/xxx" --wbi-sign on
      ```
   3. **降低频率 + 错峰**：cron 场景避免高峰期
-- **重试机制**：默认 3 次指数退避（1s/2s/4s），仅对 `BilibiliRiskControlError` 触发
+- **重试机制**：默认 3 次指数退避（1s/2s/4s），对风控、429/5xx、连接错误与超时生效；普通 4xx 立即失败，不无界重试
+- **错误码**：`E_RISK`（风控）/ `E_TRANSIENT`（限流或上游暂时错误）/ `E_NETWORK`（连接或超时）
+- **边界**：不自动注入设备 Cookie、不绕过平台风控；无法继续时应等待、降低频率或取得合法授权后重试
 
 #### YouTube 视频
 - 优先：yt-dlp（需 `pip install yt-dlp`）拿完整元数据（title/channel/upload_date/view_count/like_count/description/字幕）
@@ -123,13 +128,15 @@ python3 extract.py "<链接>" --output /tmp/extract_result.json
 - 字幕：自动下载 zh-Hans > zh-Hant > en 的 vtt 字幕，含轻量 WebVTT parser
 - 输出：`templates/youtube.md.j2`（类似 B 站结构）
 
-#### 小红书笔记（v2.6：视频笔记自动走 CDN→ASR 抽取完整转写）
+#### 小红书笔记（视频 CDN→ASR：尽力尝试，不能保证可用）
 
-**关键发现（2026-09-09）**：小红书短链 `xhslink.cn/o/xxx` 重定向时携带视频 CDN 直链：
-- **iOS App 路径**：重定向到 `oia.xiaohongshu.com/oia?deeplink=...`，query 里是 URL-encoded JSON，含 h264/h265 `master_url`（带签名，无需登录就能下载）+ 封面 + 作者 UID
-- **Web 路径**：xhslink.cn 短链直接返回 SPA 页面，`window.__INITIAL_STATE__` 嵌入完整 note JSON，视频 CDN URL 明文（`/` 写作 `\u002F`）
+旧版实测（2026-09）记录了两种可能的短链解析路径：
+- **iOS App 路径**：尝试解析 `oia.xiaohongshu.com/oia?deeplink=...` 中的媒体信息
+- **Web 路径**：尝试从 SPA 页面状态中解析视频 CDN URL
 
-**抽取链路（自动运行，无需登录）**：
+这些路径的**当前可用性尚未被本次核实**，不应把旧实测当成平台现行保证。
+
+**当前代码会尝试以下链路；平台接口或短链行为变化时可能失败，不能将「免登录完整转写」当成保证**：
 
 ```
 xhslink.cn 短链
@@ -140,7 +147,7 @@ oia.xiaohongshu.com/oia?deeplink=...
   ↓ ffmpeg 抽 wav (16kHz 单声道)
 apple-speech transcribe --language zh-CN
   ↓ STT 转写
-完整转写文本 + 时间分段 + 封面 + 元数据
+成功时返回转写文本 + 时间分段 + 封面 + 元数据；失败时标记 partial 与失败阶段
 ```
 
 **模板**：`templates/xiaohongshu.md.j2`（v2.6 升级：转写时显示完整文本 + 时间分段表格）
@@ -161,7 +168,7 @@ apple-speech transcribe --language zh-CN
 - `XHS_VIDEO_CDN=0`：关闭视频 CDN 链路（默认开启）
 - `XHS_ASR_ON_DEVICE=1`：强制 on-device STT（默认 server-side，速度慢但质量高；on-device 实测 90s 视频只返回最后 30s）
 
-**外部依赖**（任意一个缺失时静默降级到 partial=True）：
+**外部依赖**（任意一个缺失时降级到 partial=True）：
 - `ffmpeg`：抽 wav
 - `apple-speech`：转写（macOS 14+ / iOS 17+ 自带）
 
@@ -212,36 +219,61 @@ apple-speech transcribe --language zh-CN
 
 1. 若 `card.eligible == false` → 不询问，直接输出精华文档。
 2. 若 `card.eligible == true` → **用 `ask_user` 询问用户是否生成训练卡**，不要擅自生成。
-   问句示例：「这篇是教学题材且带剂量，是否额外生成一张可打印训练卡（附关键动作图）？」
-   选项：生成训练卡 / 只要精华文档。
+   问句示例：「这篇是教学题材且带剂量，是否额外生成一张可打印训练卡？可选版式 A 杂志编辑 / B 教练板（默认）/ C 训练手帐 / D 瑞士极简。」
+   选项建议：生成 B（默认）/ 选 A / 选 C / 选 D / 只要精华文档。
+   如果用户没特别指定版式，使用 `B`；`result.json` 的 `card.style` 会记录当前选择。
 3. 用户同意后按下面「构建流程」执行；用户拒绝则正常输出精华文档。
 
 **构建流程**（agent 负责判断动作与剂量，脚本负责抽帧与排版）：
 
 ```bash
-# 1) agent 整理卡片内容 JSON（动作名 / 目标 / 剂量 / 要点 / 关键帧时间点）
+# 2a) 自动组卡：不需要手写 card_content.json
+python3 extract.py "<URL>" -o result.json --card auto \
+    --card-video /path/to/video.mp4 --card-style B
+#    → 脚本从 structured 的 actions / doses / plan / levels / safety 自动组卡
+#    → result.json 的 card.result.content_source = "auto"
+
+# 2b) 手动组卡（需要精细调整动作名/要点/帧位时）
 python3 -m url_extract.card_builder --video /path/to/video.mp4 --content card_content.json \
     --out ./train_card --source-url "https://…" --keywords GYMZONE,bilibili \
-    --hero-frame 12
+    --hero-frame 12 --card-style B
 # 产出：train_card/训练卡.pdf（A4 单页）+ card.html + card_img/*.jpg
 ```
 
-content JSON 结构：
+**卡片版式**（`--card-style`）：
+
+| 值 | 版式 | 特点 |
+|---|---|---|
+| `A` | 杂志编辑 | 奶油纸色、衬线标题、留白多 |
+| `B` | 教练板（默认） | 深绿＋莱姆色、剂量最醒目 |
+| `C` | 训练手帐 | 暖纸色、圆角、柔和绿色 |
+| `D` | 瑞士极简 | 白底、黑线、严格网格、高可读性 |
+
+`extract.py` 同样接受 `--card-style A|B|C|D`，默认 `B`。
+
+content JSON 结构（`plan` / `levels` 为可选，缺省时只显示「执行要点」面板）：
 
 ```json
 {
   "title": "肌腱训练", "title_accent": "卡",
   "subtitle": "5 个动作 · 零器械 · 总计约 5 分钟",
+  "eyebrow": "TRAINING CARD / 等长力量",
   "badges": [{"text": "每周 2–3 次"}],
-  "hero_quote": "…", "hero_note": "…", "hero_frame": 12,
+  "hero_mark": "ISO", "hero_quote": "…", "hero_note": "…",
+  "hero_stat": "7/10", "hero_stat_label": "长保持强度", "hero_frame": 12,
   "exercises": [{
     "name": "单杠悬垂", "en": "DEAD HANG", "goal": "上肢拉力链",
-    "dose": "20–40 秒 × 2 组　组间休息 1 分钟",
+    "dose": "20–40 秒 × 2 组", "dose_note": "组间休息 1 分钟",
     "points": ["要点一", "要点二"], "advance": "进阶：加重而不是加时间",
     "frame": 96
   }],
   "tips": ["…"], "tips_title": "执行要点",
-  "warn": "…", "source_lines": ["<b>来源</b>：…"]
+  "warn": "…",
+  "plan_title": "本周安排",
+  "plan": [{"day": "周一", "text": "俯卧撑 / 分腿蹲 / L 字支撑"}],
+  "levels_title": "自测等级",
+  "levels": [{"range": "< 15 秒", "text": "从跪姿开始"}],
+  "source_lines": ["<b>来源</b>：…"]
 }
 ```
 
@@ -263,6 +295,8 @@ content JSON 结构：
 
 输出文件名：`<来源前缀>精华_<标题>.md`（前缀见 `extract._SOURCE_PREFIX`）
 
+> 交付前必须通过 `_validate_final_markdown()`：检查表格栏数、空章节、TODO／原文锚点，以及来源声明（GitHub／网页不得出现影片栏位；OpenCLI 自动字幕不得写成官方字幕）。未通过时 sink 会拒绝写入。
+
 #### 精简模式（v2.7）
 
 `--concise` 让 Markdown 只保留「内容主体 + 末尾重要声明」。透过 `data['concise']` 传递，**同时作用于 `--md`、`--local-out` 与 `--ima-raw`**，无需改各 sink。
@@ -275,7 +309,7 @@ content JSON 结构：
 | YouTube | 字幕内容、视频描述 | 视频概览表、参考资料 |
 | 一般网页 | 正文内容 | 概览表、参考资料 |
 | GitHub | README | 仓库概览表、参考资料 |
-| 小红书 | 完整转写文本 + 时间分段表（或「部分抽取」提示） | 封面图、参考资料 |
+| 小红书 | 成功时为转写文本 + 时间分段；失败时标记部分抽取 | 封面图、参考资料 |
 | 抖音 | 「部分抽取」提示与补充指引 | 参考资料 |
 | 腾讯微视 | 视频信息与 WebSearch 补充指引 | 参考资料 |
 
@@ -309,20 +343,24 @@ content JSON 结构：
 ```bash
 # 1. 抽取 + 生成骨架（脚本侧）
 python3 extract.py "<URL>" --output result.json --md ./draft.md --refined
-#    → stderr 打印题材判定与字段命中数；result.json 含 data['structured']（骨架 + 字段 + 转写工作稿）
+#    → stderr 打印题材判定与字段命中数；result.json 含 data['structured']（骨架 + 字段 + 转写工作稿），draft.md 是草稿
 # 2. 读 result.json['structured']，把 draft.md 里的 TODO(结构化叙述) 段落补写成正文
 #    （可用 python3 -m url_extract.structured result.json 查看骨架 JSON）
 # 3. 写最终文档：只保留结构化内容，删掉所有 TODO 与「原文锚点」块
-# 4. 上传 / 落地：--ima-raw-md <最终md> 或 --local-out <目录>
+# 4. 验证最终文档后再上传 / 落地：
+#    --ima-raw --ima-raw-md <最终md>
+#    --local-out <目录> --ima-raw-md <最终md>
 ```
+
+`--ima-raw`／`--local-out` 会拒绝含结构化 TODO 或「原文锚点」的未完成草稿。`--ima-raw-md` 必须指向已补写完成的最终 Markdown；此参数也可与 `--local-out` 一起使用。
 
 **题材未命中时自动回退**：题材判定不落在四类之内 → 回退到旧精简模式（保留正文，避免丢信息），并在 `result.json` 的 `structured.fallback = true` 标记原因。
 
 > **评测题材判定要点**：强特征词（显卡 / 显存 / 跑分 / 装机 / 硬件 / 帧率 / 评测 / 实测 / 测评）额外加权，避免被「游戏」「数据」这类泛词带偏；非评测题材不受影响（见 `tests/test_default_refined.py`）。
 > **声明措辞纪律**：无字幕且**非 ASR**（即内容来自公开资料整合而非音轨转写）时，声明**不得**出现「ASR 转写整理」字样，须改用「依据视频简介、标签、评论区与公开资料整合还原」。
 
-> `--local-out` 在结构化模式下写出的文件名加 `_精炼` 后缀（英文版 `_refined`）。
-> JSON 输出会记录 `markdown_mode` 字段（`refined` / `concise` / `full`）与 `structured` 骨架。
+> `--local-out` 在结构化模式下写出的文件名加 `_精炼` 后缀（英文版 `_refined`）；必须同时提供最终 Markdown（`--ima-raw-md`）。
+> JSON 输出会记录 `markdown_mode` 字段（`refined` / `concise` / `full`）、`markdown_status`（`draft` / `ready`）与 `structured` 骨架。
 
 ---
 
@@ -346,6 +384,8 @@ python3 extract.py "<URL>" --output result.json --md ./draft.md --refined
 16. **不留转写留档**：「精炼结构化」是唯一交付物；**不得**额外产出「完整转写.md」之类的转写档案文件（转写只作为工作态留在 `result.json`）
 17. **默认交付精炼结构化**：用户只说「精华」而未指明「完整 / 全文 / 详细」时，默认产出**精炼结构化版**，并说明完整版需显式索取；不得默认输出带完整概览表 + 全量评论 + 长参考清单的完整版
 18. **声明措辞与来源一致**：内容若来自公开资料整合而非音轨转写，声明**不得**写「ASR 转写整理」；ASR / 官方字幕 / 公开资料整合三者措辞不可混用
+19. **自动字幕不得冒充官方字幕**：`subtitle.source=opencli-auto` 时，文档必须写「自动字幕（OpenCLI），非官方」；官方字幕不可用时先试 OpenCLI，仍失败才转向社区资料
+20. **最终 Markdown 必须通过验证**：写入 `--local-out`／`--ima-raw` 前检查表格欄数、空章节、TODO／原文锚点与来源声明；未通过时拒绝写入，先修正再交付
 
 ---
 

@@ -16,11 +16,11 @@
 
 <sub align="center">头图为内置 SMIL 动效的 SVG（无 JS、无外部依赖）。若你的浏览器/GitHub 未播放动画，会静态显示，构图不受影响；静态版见 <a href="assets/url-extract-banner.png">PNG</a>。</sub>
 
-[![Tests](https://img.shields.io/badge/tests-290%20passed-brightgreen)](tests/)
+[![Tests](https://img.shields.io/badge/tests-358%20passed-brightgreen)](tests/)
 [![Python](https://img.shields.io/badge/python-3.10%2B-blue)](pyproject.toml)
 [![CI](https://github.com/Wahero/url-extract/actions/workflows/test.yml/badge.svg)](.github/workflows/test.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
-[![Version](https://img.shields.io/badge/version-2.10.0-blue)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.11.0-blue)](CHANGELOG.md)
 
 **[简体中文](#-简体中文) · [English](#-english)**
 
@@ -45,7 +45,7 @@
 
 默认是**精炼结构化版**（要点 + 表格，不含整块转写）；想要**完整字幕 / 正文转录**的长文档，加 `--full` 即可。
 
-从 **v2.10 起，默认给你的是「精炼结构化版」**：脚本先把能判定的信息抽成表格（剂量、动作清单、评测平台、FAQ、文献…），再由模型把结论、优势、局限写成要点 —— **不含整块转写**，读完就能用。
+从 **v2.10 起，默认进入「精炼结构化模式」**：脚本先抽取可判定字段，再由 AI 助手补写叙述。独立运行 CLI 时，草稿骨架保存在 JSON；加 `--md` 才会写出带 TODO 的 Markdown 草稿。草稿需补写并通过检查后，才能作为成品写入本机或 IMA。
 
 想要**带完整字幕 / 正文转录**的长文档，加 `--full`；想要"浓缩成几条要点"这件事，从 v2.10 开始就是默认行为。
 
@@ -67,9 +67,9 @@
 
 | 你手上的链接 | 你会拿到 |
 |---|---|
-| **B 站视频** `b23.tv/xxx` | 结构化要点文档（默认）／ 视频概览 + 字幕内容整理 + 标签与评论要点（`--full`） |
+| **B 站视频** `b23.tv/xxx` | 结构化要点文档（默认）／ 视频概览 + 字幕内容整理 + 标签与评论要点（`--full`）；官方字幕不可用时，若本机有 OpenCLI，会尝试自动字幕 |
 | **YouTube** `youtu.be/xxx` | 完整字幕 + 播放量 / 点赞 / 时长 / 发布日期 |
-| **小红书** 视频笔记 | **完整语音转写** + 分段 + 封面 + 作者信息（无需登录） |
+| **小红书** 视频笔记 | 尝试 CDN→ASR 转写；链路与 ASR 依赖可能变化，失败时会标为部分结果 |
 | **小红书** 图文笔记 | 基础信息（正文抽取仍有限，见下方诚实说明） |
 | **抖音** `douyin.com/video/xxx` | 视频 ID 与基础信息，正文可能不完整 |
 | **腾讯微视** | 基础信息 + 公开报道补充 |
@@ -81,7 +81,7 @@
 
 ### 输出长什么样
 
-**默认（v2.10 起）：精炼结构化版。** 章节随题材变，脚本抽字段、模型写要点：
+**默认（v2.10 起）：精炼结构化模式。** Agent 工作流由脚本抽字段、AI 助手补写要点；独立 CLI 将草稿骨架写入 JSON，指定 `--md` 时会输出带 TODO 的 Markdown 草稿：
 
 ```markdown
 # 标题
@@ -216,14 +216,20 @@ A4 一页，横向排开几个动作，每个动作配一张**从视频里截出
 
 ```bash
 # 脚本会判定是不是「教学题材 + 有剂量」，结果写进结果 JSON 的 card 字段；
-# --card ask（默认）由 AI 助手用 ask_user 问你要不要做卡片
+# 训练卡默认关闭，用 --card 开启询问（--card ask 等价）
 python3 extract.py "https://www.bilibili.com/video/BVxxx/" --card
 
-# 你说"要"之后，助手整理卡片内容并调用：
+# 你说"要"之后，可直接自动组卡（不需要 card_content.json）：
+python3 extract.py "https://www.bilibili.com/video/BVxxx/" --card auto \
+    --card-video video.mp4 --card-style B
+
+# 或手动提供内容 JSON：
 python3 -m url_extract.card_builder --video video.mp4 --content card_content.json \
-    --out ./train_card --keywords GYMZONE,bilibili
+    --out ./train_card --keywords GYMZONE,bilibili --card-style B
 # 产出：训练卡.pdf（A4 单页）+ card.html + card_img/*.jpg（已去水印）
 ```
+
+卡片版式可选 `A` 杂志编辑 / `B` 教练板（默认）/ `C` 训练手帐 / `D` 瑞士极简；`extract.py` 也接受 `--card-style`。
 
 需要的额外依赖（都可缺，缺了降级）：`opencv-python`、`playwright` + Chromium、`ffmpeg`、`tesseract`。
 完整参数表与内容 JSON 结构见 [SKILL.md](SKILL.md) 的「步骤 2.5：训练卡」。
@@ -232,14 +238,14 @@ python3 -m url_extract.card_builder --video video.mp4 --content card_content.jso
 
 | 你想怎么做 | 效果 |
 |---|---|
-| 想要一份**完整的精华文档**存进知识库 | `--ima-raw`：文档以 Markdown 形式上传，结构完整、可搜索 |
-| 想自己先改一改再入库 | `--ima-raw --ima-raw-md ./你的文档.md`：优先上传你的版本 |
+| 想要一份精华文档存进知识库 | `--ima-raw`：完整／精简模式可直接上传；精炼模式须加 `--ima-raw-md ./final.md` |
+| 想自己先改一改再入库 | `--ima-raw --ima-raw-md ./final.md`：优先上传已完成的最终版本 |
 | 只想**记下这条原始链接** | `--upload-ima`：把网址导入指定知识库 |
-| 想存成**本地 Markdown 文件**（不依赖任何云服务） | `--local-out ./out`：结果写入该目录，零依赖、可离线，即使 IMA 不可用也不丢数据 |
+| 想存成**本地 Markdown 文件**（不依赖任何云服务） | `--local-out ./out`：完整／精简模式可直接写入；精炼模式须同时提供已完成文件 `--ima-raw-md ./final.md` |
 | 只想要**内容主体**，不要概览/评论/参考资料 | `--concise`：旧版纯裁剪，可与上面任意一项叠加使用 |
 | 想要**带完整转写**的长文档 | `--full`：保留概览表 + 评论 + 参考资料 + 整段转写 |
 
-> 多个目标可同时生效：例如 `--ima-raw --local-out ./out`，云端与本地各存一份。
+> 多个目标可同时生效：例如 `--ima-raw --local-out ./out --ima-raw-md ./final.md`，云端与本地各存一份。精炼草稿会被拒绝写入。
 > 精简模式下 `--local-out` 写出的文件名会自动加 `_精简` 后缀（英文版为 `_concise`），精炼结构化模式加 `_精炼`（`_refined`），不会与完整版互相覆盖。
 
 **入库准备（只需一次）：** 到 [IMA 开放平台](https://ima.qq.com/agent-interface) 微信扫码登录，拿到 Client ID 与 API Key，设成环境变量即可。**凭证不会写进任何文件、不会留存，会话结束即失效。**
@@ -268,8 +274,11 @@ python3 extract.py "https://b23.tv/xxx" -o result.json --full
 # 输出英文版文档（适合海外来源或团队）
 python3 extract.py "https://b23.tv/xxx" -o result.json --lang en
 
-# 同时存一份本地 Markdown（不依赖 IMA，离线可用）
-python3 extract.py "https://b23.tv/xxx" -o result.json --local-out ./out
+# 先输出精炼草稿供 Agent 补写；未完成草稿不会写入本机或 IMA
+python3 extract.py "https://b23.tv/xxx" -o result.json --md ./draft.md
+
+# 将已经补写完成的文档写入本机（也可同时加 --ima-raw）
+python3 extract.py "https://b23.tv/xxx" -o result.json --local-out ./out --ima-raw-md ./final.md
 
 # 只导出单篇 Markdown 文件
 python3 extract.py "https://b23.tv/xxx" -o result.json --md ./note.md
@@ -278,10 +287,10 @@ python3 extract.py "https://b23.tv/xxx" -o result.json --md ./note.md
 python3 extract.py "https://b23.tv/xxx" -o result.json --concise
 python3 extract.py "https://b23.tv/xxx" -o result.json --concise --local-out ./out
 
-# 一键上传到 IMA 知识库（需先设置凭证）
+# 完整／精简模式可直接上传；精炼模式需提供已完成的最终 Markdown
 export IMA_OPENAPI_CLIENTID="你的ClientID"
 export IMA_OPENAPI_APIKEY="你的APIKey"
-python3 extract.py "https://b23.tv/xxx" -o result.json --ima-raw
+python3 extract.py "https://b23.tv/xxx" -o result.json --ima-raw --ima-raw-md ./final.md
 
 # 检查各平台支持状态（依赖是否齐全、接口是否可用）
 python3 extract.py --self-test
@@ -295,12 +304,13 @@ python3 extract.py --self-test
 
 | 情况 | 实际表现 |
 |---|---|
-| **小红书图文笔记** | 正文抽取仍然有限，目前主要能拿到基础信息；**视频笔记**才能完整转写 |
+| **小红书笔记** | 图文正文抽取有限；视频笔记会尽力尝试 CDN→ASR，但链路可能因平台变化失败，失败时返回部分结果 |
 | **抖音** | 没有签名的情况下拿不到完整正文，只能给出基础信息并标注"内容不完整" |
 | **YouTube 字幕** | 依赖自动生成的中文字幕；**完全没有字幕时无法转写** |
-| **小红书语音转写** | macOS / iOS 走 Apple Speech；**Windows / Linux 需自行安装 ffmpeg + openai-whisper（或 whisper.cpp）** 才能启用完整转写，否则仅返回基础信息 |
+| **B站自动字幕** | 官方字幕不可用时，若本机有 OpenCLI，会尝试读取 B站自动字幕；自动字幕可能有误识，文档会标注「非官方」 |
+| **小红书语音转写** | 依赖可用的媒体链路、ffmpeg 与 ASR backend；平台端点和本地依赖可能变化，转写结果需核对 |
 | **语音转写本身** | 机器识别，难免有错字漏字。**医学、法律、金融等专业内容，请务必回看原视频或咨询专业人士** |
-| **内容精炼 / 摘要** | **默认输出即精炼结构化版**（脚本抽字段 + 模型写要点，不含整块转写）；想要完整转写请加 `--full`；`--concise` 仍只是**结构裁剪**（省掉概览表 / 评论 / 参考资料），**不改写、不概括内容** |
+| **内容精炼 / 摘要** | 默认进入精炼结构化模式；CLI 先产生待 Agent 补写的草稿，未完成草稿不会写入本机或 IMA。`--full` 输出完整材料；`--concise` 只做结构裁剪，不改写、不概括内容 |
 | **声明措辞** | 三种来源分别措辞：官方字幕 / ASR 转写 / 公开资料整合，**不会混用**；无字幕且非 ASR 时，文档会明说内容并非取自音轨或画面 |
 | **内容来源** | 当某条链接本身无字幕、无正文时，部分内容会由公开资料整合而来，**并非全部来自原视频的音频或画面** —— 需要精确引用时请核对原文 |
 
@@ -376,9 +386,9 @@ Ten items a day is three hundred a month; six months later all you remember is "
 
 | Your link | What you get |
 |---|---|
-| **Bilibili** `b23.tv/xxx` | Structured digest (default) / video overview + organized subtitles + tags & comment highlights (`--full`) |
+| **Bilibili** `b23.tv/xxx` | Structured digest (default) / video overview + organized subtitles + tags & comment highlights (`--full`); if official subtitles are unavailable and OpenCLI is installed, auto-subtitles are attempted |
 | **YouTube** `youtu.be/xxx` | Full subtitles + views / likes / duration / publish date |
-| **Xiaohongshu (RED)** video notes | **Full speech-to-text transcript** + segments + cover + author info (no login required) |
+| **Xiaohongshu (RED)** video notes | Best-effort CDN→ASR transcription; platform endpoints and local ASR dependencies may change, and failures produce partial results |
 | **Xiaohongshu** image-text notes | Basic info only (text extraction still limited — see honest notes below) |
 | **Douyin** `douyin.com/video/xxx` | Video ID and basic info; full text may be unavailable |
 | **Tencent Weishi** | Basic info + public-report enrichment |
@@ -390,7 +400,7 @@ Ten items a day is three hundred a month; six months later all you remember is "
 
 ### What the output looks like
 
-**Default (since v2.10): the refined structured version.** Sections follow the topic — the script extracts the decidable fields, the model writes the narrative:
+**Default (since v2.10): refined structured mode.** In the Agent workflow, the script extracts fields and the Agent writes the narrative. Standalone CLI stores the draft skeleton in JSON; `--md` writes a Markdown draft with TODO slots. Complete it before using an output sink:
 
 ```markdown
 # Title
@@ -525,14 +535,20 @@ The watermark removal only touches platform overlays; the attribution stays wher
 
 ```bash
 # The script decides whether it's "teaching material with doses" and writes the verdict into
-# the result JSON's card field; with --card ask (the default) the assistant asks you via ask_user.
+# the result JSON's card field. Cards are off by default; use --card (same as --card ask).
 python3 extract.py "https://www.bilibili.com/video/BVxxx/" --card
 
-# After you say yes, the assistant prepares the card content and runs:
+# After you say yes, auto-build the card (no card_content.json needed):
+python3 extract.py "https://www.bilibili.com/video/BVxxx/" --card auto \
+    --card-video video.mp4 --card-style B
+
+# Or provide a hand-authored content JSON:
 python3 -m url_extract.card_builder --video video.mp4 --content card_content.json \
-    --out ./train_card --keywords GYMZONE,bilibili
+    --out ./train_card --keywords GYMZONE,bilibili --card-style B
 # Output: 训练卡.pdf (single A4 page) + card.html + card_img/*.jpg (watermarks removed)
 ```
+
+Card styles: `A` editorial / `B` coach (default) / `C` notebook / `D` Swiss. `extract.py` also accepts `--card-style`.
 
 Extra dependencies (all optional, everything degrades gracefully): `opencv-python`, `playwright` + Chromium, `ffmpeg`, `tesseract`.
 The full flag list and the content JSON schema live in [SKILL.md](SKILL.md) under "Step 2.5: Training Card".
@@ -541,14 +557,14 @@ The full flag list and the content JSON schema live in [SKILL.md](SKILL.md) unde
 
 | What you want | How |
 |---|---|
-| Archive the **full digest document** | `--ima-raw`: uploads structured, searchable Markdown |
+| Archive a digest document | `--ima-raw`: full/concise modes upload directly; refined mode requires `--ima-raw-md ./final.md` |
 | Edit it yourself first | `--ima-raw --ima-raw-md ./your.md`: your version takes priority |
 | Just **remember the link** | `--upload-ima`: imports the URL into a chosen knowledge base |
-| Save as a **local Markdown file** (no cloud needed) | `--local-out ./out`: writes results to that folder — zero-dependency, offline, nothing lost even if IMA is down |
+| Save as a **local Markdown file** (no cloud needed) | `--local-out ./out`: full/concise output writes directly; refined mode also requires a completed file via `--ima-raw-md ./final.md` |
 | Only want the **content body**, no overview/comments/references | `--concise`: legacy structural trimming, combinable with any of the above |
 | Want the **full transcript** in a long document | `--full`: overview table + comments + references + the whole transcript |
 
-> Multiple targets can combine: e.g. `--ima-raw --local-out ./out` keeps one copy in the cloud and one on disk.
+> Multiple targets can combine: e.g. `--ima-raw --local-out ./out --ima-raw-md ./final.md`. Unfinished refined drafts are rejected by both sinks.
 > In concise mode, files written by `--local-out` get a `_concise` suffix; the refined structured mode uses `_refined`. Neither ever overwrites the full version.
 
 **One-time setup:** sign in at the [IMA Open Platform](https://ima.qq.com/agent-interface) with WeChat, get a Client ID and API Key, and set them as environment variables. **Credentials are never written to any file and never persisted — they expire when the session ends.**
@@ -568,8 +584,9 @@ npx skills add Wahero/url-extract
 ```bash
 pip install -r requirements.txt
 
-# Default output is the refined structured version (since v2.10)
+# Refined mode: CLI emits a draft; complete it before writing to a sink
 python3 extract.py "https://b23.tv/xxx" -o result.json
+python3 extract.py "https://b23.tv/xxx" -o result.json --md ./draft.md
 
 # Full version: overview table + comments + references + the whole transcript
 python3 extract.py "https://b23.tv/xxx" -o result.json --full
@@ -577,8 +594,8 @@ python3 extract.py "https://b23.tv/xxx" -o result.json --full
 # Output an English document (handy for overseas sources or teams)
 python3 extract.py "https://b23.tv/xxx" -o result.json --lang en
 
-# Also save a local Markdown copy (no IMA needed, works offline)
-python3 extract.py "https://b23.tv/xxx" -o result.json --local-out ./out
+# Save a completed refined Markdown locally (also add --ima-raw to upload it)
+python3 extract.py "https://b23.tv/xxx" -o result.json --local-out ./out --ima-raw-md ./final.md
 
 # Export a single Markdown file only
 python3 extract.py "https://b23.tv/xxx" -o result.json --md ./note.md
@@ -587,10 +604,10 @@ python3 extract.py "https://b23.tv/xxx" -o result.json --md ./note.md
 python3 extract.py "https://b23.tv/xxx" -o result.json --concise
 python3 extract.py "https://b23.tv/xxx" -o result.json --concise --local-out ./out
 
-# One-click upload to IMA (set credentials first)
+# Upload a completed refined Markdown to IMA (set credentials first)
 export IMA_OPENAPI_CLIENTID="your-client-id"
 export IMA_OPENAPI_APIKEY="your-api-key"
-python3 extract.py "https://b23.tv/xxx" -o result.json --ima-raw
+python3 extract.py "https://b23.tv/xxx" -o result.json --ima-raw --ima-raw-md ./final.md
 
 # Check support status per platform (deps present? endpoints reachable?)
 python3 extract.py --self-test
@@ -604,12 +621,13 @@ We'd rather tell you now than have you find out later.
 
 | Situation | Actual behavior |
 |---|---|
-| **Xiaohongshu image-text notes** | Text extraction is limited; mostly basic info. Only **video notes** get full transcription |
+| **Xiaohongshu notes** | Image-text extraction is limited; video notes attempt CDN→ASR, but platform changes or missing dependencies may result in partial output |
 | **Douyin** | Without request signing, only the video ID and basic info — marked as "partial" |
 | **YouTube subtitles** | Depends on auto-generated Chinese subtitles; **no subtitles = no transcript** |
-| **Xiaohongshu speech-to-text** | macOS / iOS use Apple Speech; **Windows / Linux require ffmpeg + openai-whisper (or whisper.cpp)** to enable full transcription, otherwise only basic info is returned |
+| **Bilibili auto-subtitles** | If official subtitles are unavailable and OpenCLI is installed, Bilibili auto-subtitles are attempted; they may contain recognition errors and are labeled as non-official |
+| **Xiaohongshu speech-to-text** | Requires a working media route, ffmpeg, and an ASR backend. The platform route can change; verify transcripts against the original |
 | **Transcription accuracy** | Machine ASR inevitably has errors. **For medical, legal, or financial content, always check the original video or consult a professional** |
-| **Summarization / refinement** | The **default output is the refined structured version** (script extracts fields, model writes the narrative, no verbatim transcript block). Use `--full` for the complete transcript; `--concise` still only **trims structure** (drops the overview table, comments, and references) and **never rewrites or condenses the content**. |
+| **Summarization / refinement** | Default mode is refined structured. Standalone CLI emits a draft for the Agent to complete; unfinished drafts are rejected by local/IMA sinks. `--full` exports the full material; `--concise` only trims structure and never rewrites or condenses content. |
 | **Disclaimer wording** | The three sources get three different wordings — official subtitles / ASR transcript / compiled public material — and they are **never mixed up**. When there is no subtitle and no ASR, the document states plainly that the content was not taken from the audio or frames. |
 | **Content sourcing** | When a link has no subtitles or body text, parts of the digest are compiled from public sources — **not all from the video's own audio or visuals**. Verify against the original before precise citation |
 

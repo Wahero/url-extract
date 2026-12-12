@@ -1,0 +1,58 @@
+body.theme-swiss {
+  --paper: #ffffff;
+  --ink: #111111;
+  --muted: #666666;
+  --faint: #999999;
+  --accent: #1d4ed8;
+  --accent-ink: #ffffff;
+  --card: #ffffff;
+  --line: #d9d9d9;
+  --thumb-a: #e8e8e8;
+  --thumb-b: #b8b8b8;
+  --radius: 0px;
+}
+
+body.theme-swiss .masthead { border-bottom: 1.4mm solid #111; padding-bottom: 3mm; }
+body.theme-swiss .title { font-size: 29pt; letter-spacing: -.045em; }
+body.theme-swiss .title em { color: var(--accent); }
+body.theme-swiss .badge { background: transparent; color: #111; border: .35mm solid #111; border-radius: 0; }
+body.theme-swiss .badge:first-child { background: var(--accent); border-color: var(--accent); color: #fff; }
+body.theme-swiss .badge.ghost { color: #555; border-color: #aaa; }
+body.theme-swiss .hero {
+  background: #f4f4f4;
+  border: 0;
+  border-top: 1.2mm solid #111;
+  border-bottom: .35mm solid #111;
+  border-radius: 0;
+  padding: 3.2mm 0;
+}
+body.theme-swiss .hero-mark { background: var(--accent); border-radius: 0; }
+body.theme-swiss .hero-quote { font-family: var(--sans); font-size: 12pt; }
+body.theme-swiss .hero-stat strong { color: var(--accent); }
+body.theme-swiss .exercise-grid { gap: 0 7mm; }
+body.theme-swiss .exercise {
+  background: transparent;
+  border: 0;
+  border-top: .35mm solid #111;
+  padding: 2.6mm 0 2mm;
+  grid-template-columns: 22mm 1fr;
+}
+body.theme-swiss .thumb { border-radius: 0; filter: grayscale(1); }
+body.theme-swiss .thumb::after { border-color: rgba(0,0,0,.25); }
+body.theme-swiss .dose {
+  background: transparent;
+  border-left: 0;
+  border-bottom: .35mm solid #111;
+  padding: 0 0 1mm;
+  font-size: 10pt;
+}
+body.theme-swiss .panel {
+  background: transparent;
+  border-top: 1.2mm solid #111;
+  border-radius: 0;
+  padding: 2.6mm 0 0;
+}
+body.theme-swiss .panel h3 { color: var(--accent); }
+body.theme-swiss .panel li::before { background: #111; }
+body.theme-swiss .notice { background: #111; color: #fff; border-radius: 0; }
+body.theme-swiss .footer { border-top-color: #111; }

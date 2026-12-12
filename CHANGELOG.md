@@ -1,5 +1,58 @@
 # Changelog
 
+## [2.11.0] — 2026-12-12
+
+### Added
+- **B站官方字幕不可用時，自動嘗試 OpenCLI 自動字幕**
+  - `fetch_bili_subtitle()`：官方字幕為空或接口異常（含 412）時，若 PATH / `OPENCLI_BIN` 有 `opencli`，自動執行 `opencli bilibili subtitle <BV> -f json`。
+  - 回傳 `subtitle.source=opencli-auto`、`lan=「B站自动字幕（OpenCLI）」`，並標註「非 UP 主上傳的官方字幕」。
+  - 可用 `BILI_OPENCLI_SUBTITLE=0` 關閉；`BILI_OPENCLI_TIMEOUT` 預設 60 秒；`OPENCLI_BIN` 可指定可執行檔。
+  - `--self-test` 新增 `opencli` 依賴檢查。
+  - 新增 `tests/test_opencli_subtitle.py`（9 個用例，涵蓋成功、關閉、失敗、官方字幕優先、接口異常 fallback）。
+
+### Changed
+- **結構化抽取優先使用字幕，不再把簡介與字幕混在一起**
+  - `collect_text()` / `collect_body_text()`：有字幕時以字幕為主要素材，簡介僅在無字幕時使用，避免動作位置錯位與重複提綱。
+  - 文獻抽取仍追加簡介，以保留作者與期刊資訊；只有《書名/影片名》而無作者、年份或研究規模的條目會被排除。
+- **字幕式中文數字支援**
+  - 劑量規則支援「四組」「二十秒」「四輪」等中文數字。
+  - `extract_actions()` 支援「第一個保持動作\n名稱」與「這叫…」式字幕標題。
+  - `extract_faq()` 支援沒有問號、以「嗎／呢／多久」結尾的問句。
+  - `extract_levels()` 以換行切句；`TRIAL_RE` 修正「26 項研究」被拆成「2 項6」的問題。
+- **FAQ 品質整理**
+  - `extract_faq()` 去重（忽略標點差異）、限制為 8 條，並過濾「有人／那我们／然后／第二步」等敘事開頭。
+  - 若截到的答案本身仍是問句，標為無答案，不硬湊。
+- **運動欄位補強**
+  - `extract_levels()` 可用前後文的「平均水平／很強」補抓 15~30 秒、30~60 秒門檻，並清理「再逐步提升」等前綴。
+  - `extract_safety()` 合併相鄰碎片、去除「判斷三條安全規則」標題、合併呼氣／憋氣提示。
+  - `_clean_action_doses()` 排除整堂課時（如 15 分鐘）、提示語「一次」與「到第十秒」等非處方文字。
+  - 教學／科研題材不再把「398 個文件」這類數量詞當成劑量。
+- **最終 Markdown 驗證器擴充**
+  - 檢查表格欄數一致（支援 `\|` 轉義）、空章節、未完成 TODO／原文錨點。
+  - 依來源檢查錯置欄位：GitHub／網頁不得出現影片字幕、UP 主、影片時長。
+  - OpenCLI 自動字幕不得寫成「官方字幕」。
+- **Windows CLI UTF-8**
+  - `main()` / `self_test()` / `structured._main()` 會將 stdout／stderr 設為 UTF-8，終端日誌不再亂碼。
+- **Golden fixtures**
+  - 新增兩支真實 B 站影片的 fixture 與 `tests/test_golden_bilibili.py`，鎖定題材、動作、劑量、週計劃、FAQ 上限、安全提示、文獻與 `--full`／`--concise` 行為。
+- **訓練卡四套版式**
+  - 新增 `--card-style A|B|C|D`，預設 `B`（教練板）。
+  - `A` 雜誌編輯、`C` 訓練手帳、`D` 瑞士極簡；四套共用 `card_base.css` 與各自 theme CSS。
+  - 內容 JSON 新增可選 `eyebrow`、`hero_mark`、`hero_stat`、`hero_stat_label`、`dose_note`、`plan`、`levels`；缺少 `plan`／`levels` 時只顯示執行要點。
+  - `render_card_html()` 支援 `style` 參數；`build_card()` 回傳 `card_style` 與 `card_style_label`。
+  - 原型與可視化比較：`prototypes/training-card/`。
+- **訓練卡自動組卡與 PDF 可靠性**
+  - 新增 `url_extract/card_content.py`：從 `structured` 的 actions / doses / plan / levels / safety 自動產生卡片內容。
+  - `extract.py --card auto` 現在只需 `--card-video`；未提供 `--card-content` 時自動組卡，並在 `card.result.content_source` 標記 `auto`。
+  - `render_pdf()` 在 Playwright Chromium 缺失時自動回退系統 Chrome / Edge；可用 `CARD_BROWSER_CHANNEL` 指定。
+  - 修正角標 logo 偵測只找亮字、漏掉白底黑字的問題（改用局部對比絕對值）。
+- **平台可靠性**
+  - B 站 HTTP 412 轉為 `BilibiliRiskControlError`；429/5xx 轉為 `BilibiliTransientError`；最多 3 次指數退避，普通 4xx 不重試。
+  - `SourceError` 新增 `E_RISK` / `E_TRANSIENT` / `E_NETWORK` 分類，呼叫方可機讀。
+  - B 站短鏈解析、微視頁面抓取改用 `safe_request`；抖音短鏈 HEAD 失敗時回退 GET，仍走逐跳驗證。
+  - 不自動注入設備 Cookie、不繞過風控；無法繼續時回報等待或授權建議。
+  - 新增 `tests/test_platform_reliability.py`（14 個用例）。
+
 ## [2.10.0] — 2026-12-12
 
 ### Changed

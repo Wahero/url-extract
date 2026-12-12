@@ -242,7 +242,8 @@ def test_cli_registers_concise_flag():
 
 def test_local_markdown_sink_concise_suffix(tmp_path):
     """精简版与完整版同名会互相覆盖 → LocalMarkdownSink 需加后缀。"""
-    data = {"source": "webpage", "title": "测试网页标题", "lang": "zh"}
+    data = {"source": "webpage", "title": "测试网页标题", "lang": "zh",
+            "content_markdown": "测试网页正文段落"}
     sink = extract.LocalMarkdownSink(str(tmp_path))
 
     data_full = dict(data)
@@ -274,4 +275,4 @@ def test_build_markdown_content_signature_accepts_concise():
 
 
 def test_version_bumped():
-    assert extract.__version__ == '2.10.0'
+    assert extract.__version__ == '2.11.0'

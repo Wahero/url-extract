@@ -58,6 +58,9 @@ def test_github_with_readme():
     assert "## 二、README" in md
     assert "测试 README 内容" in md
     assert "## 三、参考资料" in md
+    assert "视频无字幕" not in md
+    assert "UP主" not in md
+    assert "安全性或维护状况审查" in md
 
 
 def test_github_api_limited():
@@ -80,6 +83,23 @@ def test_webpage():
     assert "## 二、正文内容" in md
     assert "测试网页正文段落" in md
     assert "## 三、参考资料" in md
+    assert "视频无字幕" not in md
+    assert "字幕" not in md
+    assert "原始网页" in md
+
+
+def test_english_non_video_disclaimers_are_source_appropriate():
+    github = _load("github_with_readme.json")
+    github["lang"] = "en"
+    github_md = extract._build_markdown_content(github)
+    assert "video has no subtitles" not in github_md.lower()
+    assert "code, security, or maintenance audit" in github_md
+
+    webpage = _load("webpage.json")
+    webpage["lang"] = "en"
+    webpage_md = extract._build_markdown_content(webpage)
+    assert "video has no subtitles" not in webpage_md.lower()
+    assert "original webpage" in webpage_md.lower()
 
 
 def test_weishi():
@@ -106,6 +126,14 @@ def test_unknown_source_fallback():
     assert "fallback 描述" in md
     assert "fallback 正文" in md
     assert "## 参考资料" in md
+
+
+def test_parse_repo_keeps_trailing_letters():
+    """rstrip('.git') used to trim real trailing letters, e.g. url-extract -> url-extrac."""
+    parsed = extract.parse_repo("https://github.com/Wahero/url-extract")
+    assert parsed == {"owner": "Wahero", "repo": "url-extract"}
+    assert extract.parse_repo("https://github.com/a/b.git")["repo"] == "b"
+    assert extract.parse_repo("https://github.com/a/digest")["repo"] == "digest"
 
 
 def test_sanitize_filename():

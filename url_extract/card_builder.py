@@ -28,7 +28,7 @@ import subprocess
 import sys
 import tempfile
 
-CARD_VERSION = '1.0.0'
+CARD_VERSION = '1.1.0'
 
 # ------------------------------------------------------------------
 # 声明文案
@@ -40,6 +40,32 @@ PERSONAL_USE_NOTICE = (
 COPYRIGHT_NOTICE = (
     "图中画面版权归原作者及原发布平台所有；本卡片为个人学习用途的衍生整理，完整出处见页尾。"
 )
+
+# 四套版式：A 雜誌 / B 教練板（預設）/ C 手帳 / D 瑞士極簡
+CARD_STYLES = {
+    'A': 'editorial',
+    'B': 'coach',
+    'C': 'notebook',
+    'D': 'swiss',
+    'EDITORIAL': 'editorial',
+    'COACH': 'coach',
+    'NOTEBOOK': 'notebook',
+    'SWISS': 'swiss',
+}
+CARD_STYLE_DEFAULT = 'B'
+CARD_STYLE_LABELS = {
+    'editorial': 'A · 雜誌編輯',
+    'coach': 'B · 教練板',
+    'notebook': 'C · 訓練手帳',
+    'swiss': 'D · 瑞士極簡',
+}
+
+
+def normalize_card_style(style: str = CARD_STYLE_DEFAULT) -> str:
+    """Accept A/B/C/D (or full names) and return the template suffix."""
+    key = str(style or CARD_STYLE_DEFAULT).strip()
+    normalized = CARD_STYLES.get(key.upper()) or CARD_STYLES.get(key.lower())
+    return normalized or CARD_STYLES[CARD_STYLE_DEFAULT]
 
 # ------------------------------------------------------------------
 # 题材检测：教学 + 剂量
@@ -176,7 +202,11 @@ def _match_keyword(text: str, keywords, ratio: float = 0.62) -> bool:
 
 
 def _stroke_mask(region):
-    """区域内「小而亮」的笔画掩码（平台角标 logo 的典型特征）。"""
+    """区域内「小而高对比」的笔画掩码（平台角标 logo 的典型特征）。
+
+    同时覆盖亮字与暗字：台标常是白字、黑字或半透明底上的对比文字，
+    只看「比局部中位数更亮」会漏掉白底黑字。
+    """
     import cv2
     import numpy as np
     if region.size == 0:
@@ -184,7 +214,7 @@ def _stroke_mask(region):
     g = cv2.cvtColor(region, cv2.COLOR_BGR2GRAY)
     med = cv2.medianBlur(g, 9)
     resp = g.astype(np.int16) - med.astype(np.int16)
-    m = ((resp > 30) & (resp < 250)).astype(np.uint8)
+    m = (np.abs(resp) > 30).astype(np.uint8)
     return cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((2, 2), np.uint8))
 
 
@@ -449,7 +479,7 @@ def select_frames(frames, count: int = 5, min_gap: float = 8.0):
 # ------------------------------------------------------------------
 # HTML / PDF 渲染
 # ------------------------------------------------------------------
-def render_card_html(context: dict, template_dir: str = None) -> str:
+def render_card_html(context: dict, template_dir: str = None, style: str = None) -> str:
     import jinja2
     if template_dir is None:
         template_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'templates')
@@ -457,6 +487,9 @@ def render_card_html(context: dict, template_dir: str = None) -> str:
                              trim_blocks=True, lstrip_blocks=True)
     tpl = env.get_template('train_card.html.j2')
     ctx = dict(context)
+    chosen = normalize_card_style(style or ctx.get('card_style', CARD_STYLE_DEFAULT))
+    ctx['card_style'] = chosen
+    ctx['card_style_label'] = CARD_STYLE_LABELS.get(chosen, '')
     ctx.setdefault('personal_use_notice', PERSONAL_USE_NOTICE)
     ctx.setdefault('copyright_notice', COPYRIGHT_NOTICE)
     ctx.setdefault('version', CARD_VERSION)
@@ -464,6 +497,8 @@ def render_card_html(context: dict, template_dir: str = None) -> str:
     ctx.setdefault('exercises', [])
     ctx.setdefault('tips', [])
     ctx.setdefault('source_lines', [])
+    ctx.setdefault('plan', [])
+    ctx.setdefault('levels', [])
     return tpl.render(**ctx)
 
 
@@ -482,7 +517,26 @@ def render_pdf(html_path: str, pdf_path: str,
 
     async def _run():
         async with async_playwright() as p:
-            browser = await p.chromium.launch(headless=True, args=['--no-sandbox'])
+            browser = None
+            launch_args = {'headless': True, 'args': ['--no-sandbox']}
+            channel = os.environ.get('CARD_BROWSER_CHANNEL', '').strip()
+            candidates = [channel] if channel else [None, 'chrome', 'msedge']
+            last_error = None
+            for candidate in candidates:
+                try:
+                    kwargs = dict(launch_args)
+                    if candidate:
+                        kwargs['channel'] = candidate
+                    browser = await p.chromium.launch(**kwargs)
+                    break
+                except Exception as e:
+                    last_error = e
+                    continue
+            if browser is None:
+                raise RuntimeError(
+                    '无法启动 Chromium/Chrome/Edge；请安装 Playwright Chromium '
+                    '（playwright install chromium）或系统 Chrome/Edge。'
+                ) from last_error
             page = await browser.new_page(viewport={'width': 794, 'height': 1123})
             await page.goto('file://' + os.path.abspath(html_path), wait_until='networkidle')
             await page.wait_for_timeout(600)
@@ -508,21 +562,25 @@ def render_pdf(html_path: str, pdf_path: str,
 def build_card(video_path: str, content: dict, out_dir: str, source_url: str = '',
                keywords=(), wm_rects=(), template_path: str = '',
                remove_wm: bool = True, subtitle_ratio: float = 0.84,
-               hero_frame=None, max_frames: int = 1200):
+               hero_frame=None, max_frames: int = 1200,
+               card_style: str = CARD_STYLE_DEFAULT):
     """
     构建训练卡：抽帧 → 去水印 → HTML → A4 单页 PDF。
 
     content: {
         'title','subtitle','title_accent','badges','tips','tips_title','warn',
-        'hero_quote','hero_note','source_lines',
-        'exercises': [{'name','en','goal','dose','points','advance','frame'(秒)}]
+        'hero_quote','hero_note','hero_stat','hero_stat_label','hero_mark',
+        'source_lines','plan','levels',
+        'exercises': [{'name','en','goal','dose','dose_note','points','advance','frame'(秒)}]
     }
-    返回 dict：pdf/html/图片路径 + 去水印报告
+    card_style: A / B / C / D；默认 B（教练板）。
+    返回 dict：pdf/html/图片路径 + 去水印报告 + 实际版式
     """
     import cv2
     os.makedirs(out_dir, exist_ok=True)
     img_dir = os.path.join(out_dir, 'card_img')
     os.makedirs(img_dir, exist_ok=True)
+    style = normalize_card_style(card_style)
 
     exercises = list(content.get('exercises') or [])
     wanted = []
@@ -531,6 +589,11 @@ def build_card(video_path: str, content: dict, out_dir: str, source_url: str = '
         if f is not None:
             wanted.append(float(f))
     hero_ts = float(hero_frame) if hero_frame is not None else None
+    if hero_ts is None and content.get('hero_frame') is not None:
+        try:
+            hero_ts = float(content.get('hero_frame'))
+        except (TypeError, ValueError):
+            hero_ts = None
 
     need = sorted(set(wanted + ([hero_ts] if hero_ts is not None else [])))
     frames_by_ts = {}
@@ -586,19 +649,29 @@ def build_card(video_path: str, content: dict, out_dir: str, source_url: str = '
         'title': content.get('title', '训练卡'),
         'title_accent': content.get('title_accent', ''),
         'subtitle': content.get('subtitle', ''),
+        'eyebrow': content.get('eyebrow', 'TRAINING CARD / 训练卡'),
         'badges': content.get('badges', []),
         'hero_image': hero_name,
         'hero_quote': content.get('hero_quote', ''),
         'hero_note': content.get('hero_note', ''),
+        'hero_mark': content.get('hero_mark', 'ISO'),
+        'hero_stat': content.get('hero_stat', ''),
+        'hero_stat_label': content.get('hero_stat_label', ''),
         'exercises': ctx_ex,
         'tips': content.get('tips', []),
         'tips_title': content.get('tips_title', '执行要点'),
         'warn': content.get('warn', ''),
+        'plan': content.get('plan', []),
+        'plan_title': content.get('plan_title', '本周安排'),
+        'levels': content.get('levels', []),
+        'levels_title': content.get('levels_title', '自测等级'),
         'source_lines': content.get('source_lines', []),
+        'card_disclaimer': content.get('card_disclaimer', ''),
         'personal_use_notice': PERSONAL_USE_NOTICE,
         'copyright_notice': COPYRIGHT_NOTICE,
+        'card_style': style,
     }
-    html = render_card_html(ctx)
+    html = render_card_html(ctx, style=style)
     html_path = os.path.join(out_dir, 'card.html')
     with open(html_path, 'w', encoding='utf-8') as f:
         f.write(html)
@@ -610,6 +683,8 @@ def build_card(video_path: str, content: dict, out_dir: str, source_url: str = '
         'images': os.path.join(out_dir, 'card_img'),
         'watermark_report': report,
         'pdf_scale': scale,
+        'card_style': style,
+        'card_style_label': CARD_STYLE_LABELS.get(style, ''),
         'personal_use_notice': PERSONAL_USE_NOTICE,
     }
 
@@ -629,6 +704,8 @@ def main():
     ap.add_argument('--no-watermark', action='store_true', help='不去水印')
     ap.add_argument('--subtitle-ratio', type=float, default=0.84, help='保留画面高度比例（裁掉底部字幕带）')
     ap.add_argument('--hero-frame', default='', help='横幅帧时间（秒）')
+    ap.add_argument('--card-style', type=str.upper, default=CARD_STYLE_DEFAULT, choices=['A', 'B', 'C', 'D'],
+                    help='卡片版式：A=杂志编辑 / B=教练板（默认）/ C=训练手帐 / D=瑞士极简')
     ap.add_argument('--detect-only', action='store_true', help='只做题材检测，不生成卡片')
     args = ap.parse_args()
 
@@ -671,7 +748,7 @@ def main():
     res = build_card(args.video, content, args.out, source_url=args.source_url,
                      keywords=keywords, wm_rects=rects, template_path=args.wm_template,
                      remove_wm=not args.no_watermark, subtitle_ratio=args.subtitle_ratio,
-                     hero_frame=args.hero_frame or None)
+                     hero_frame=args.hero_frame or None, card_style=args.card_style)
     print(json.dumps({k: v for k, v in res.items() if k != 'watermark_report'},
                      ensure_ascii=False, indent=2))
     print('watermark_report:', json.dumps(res['watermark_report'], ensure_ascii=False)[:600])

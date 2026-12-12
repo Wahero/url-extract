@@ -4,7 +4,7 @@
 {% if item_id %}> 笔记 ID：`{{ item_id }}`
 {% endif %}{% if kind and kind != 'unknown' %}> 类型：{{ kind }}
 {% endif %}{% if duration_sec %}> 时长：约 {{ duration_sec // 60 }} 分 {{ duration_sec % 60 }} 秒
-{% endif %}{% if pipeline_status == 'success' %}> 抽取方式：CDN → ASR 链路（无需登录）
+{% endif %}{% if pipeline_status == 'success' %}> 抽取方式：尽力尝试 CDN → ASR 链路
 {% endif %}
 
 {% if cover %}{% if cover.startswith('http') %}![封面]({{ cover }}){% else %}*封面已保存到本地：`{{ cover }}`*{% endif %}
@@ -16,7 +16,7 @@
 
 ## ✅ 视频转写（{% if asr_backend == 'whisper' %}Whisper{% elif asr_backend == 'google-cloud-speech' %}Google Speech{% elif asr_backend %}{{ asr_backend }}{% else %}Apple Speech{% endif %} zh-CN）
 
-> 本次抽取通过视频 CDN 直链 → ffmpeg 抽音 → 本地 ASR（{% if asr_backend == 'whisper' %}Whisper{% elif asr_backend == 'google-cloud-speech' %}Google Speech{% elif asr_backend %}{{ asr_backend }}{% else %}Apple Speech{% endif %}）转写，**无需登录小红书账号**。
+> 本次抽取通过可用的视频媒体链路 → ffmpeg 抽音 → {{ asr_backend or '配置的 ASR backend' }} 转写。平台链路可能变化，转写结果也可能有错漏。
 > 转写由 ASR 自动生成，难免有错漏（尤其医学/法律等专业术语），请以原视频及专业人士面诊为准。
 
 ### 完整转写文本
@@ -70,7 +70,7 @@
 >
 > 本文档由 url-extract v{{ version }}（学术测试版）生成。
 > {% if transcript %}本次抽取采用 CDN→ASR 链路，转写为 Apple Speech 自动生成，难免有错漏，**医学/法律等专业内容请以原视频及专业人士面诊为准**。
-> {% else %}小红书平台反爬严格，未登录环境无法获取笔记内容，本文仅记录了元数据（笔记 ID + 类型）。
+> {% else %}本次未能取得笔记正文或转写；请对照原笔记，或补充公开来源并明确标注其来源。
 > 实际内容请通过上述方法补充。{% endif %}
 >
 > 本工具请勿用于生产环境。

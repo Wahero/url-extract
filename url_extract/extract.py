@@ -68,7 +68,19 @@ import jinja2
 CST = timezone(timedelta(hours=8))
 
 # 版本号（单一来源，与 pyproject.toml 保持同步）
-__version__ = '2.10.0'
+__version__ = '2.11.0'
+
+
+def _configure_stdio_utf8() -> None:
+    """Make CLI logs readable on Windows (cp936) without affecting library use."""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, 'reconfigure', None)
+        if not reconfigure:
+            continue
+        try:
+            reconfigure(encoding='utf-8', errors='replace')
+        except (AttributeError, ValueError):
+            pass
 
 # 通用 UA（所有请求都用）
 _UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
@@ -218,6 +230,14 @@ class BilibiliRiskControlError(Exception):
         super().__init__(f'B站风控触发 (code={code} {hint}): {message} [bvid/aid={bvid_or_aid}]')
 
 
+class BilibiliTransientError(Exception):
+    """B站暂时性错误（429/5xx），有限重试后仍失败时抛出。"""
+    def __init__(self, status: int, message: str = '', bvid_or_aid: str = ''):
+        self.status = status
+        self.bvid_or_aid = bvid_or_aid
+        super().__init__(f'B站暂时性错误 (HTTP {status}): {message} [bvid/aid={bvid_or_aid}]')
+
+
 def _check_bili_risk(d: dict, bvid_or_aid: str = '') -> None:
     """检查 B站 API 响应是否为风控。是则抛出 BilibiliRiskControlError。"""
     code = d.get('code')
@@ -229,7 +249,10 @@ def _check_bili_risk(d: dict, bvid_or_aid: str = '') -> None:
 
 
 def _bili_retry():
-    """tenacity 重试装饰器工厂：3 次，指数退避 1s/2s/4s，仅对 BilibiliRiskControlError 触发重试。"""
+    """tenacity 重试装饰器工厂：3 次，指数退避 1s/2s/4s。
+
+    仅对风控、暂时性错误与网络抖动重试；4xx 业务错误立即失败，避免无界重试。
+    """
     if not _HAS_TENACITY:
         # 无 tenacity 时退化为空装饰器（不重试）
         def decorator(fn):
@@ -238,13 +261,18 @@ def _bili_retry():
     return retry(
         stop=stop_after_attempt(3),
         wait=wait_exponential(multiplier=1, min=1, max=10),
-        retry=retry_if_exception_type(BilibiliRiskControlError),
+        retry=retry_if_exception_type((
+            BilibiliRiskControlError,
+            BilibiliTransientError,
+            requests.exceptions.ConnectionError,
+            requests.exceptions.Timeout,
+        )),
         reraise=True,
     )
 
 
 def _bili_get(url: str, params: dict, bvid_or_aid: str = '', timeout: int = 15):
-    """带 Cookie + 风控检测 + 自动重试的 B站 GET 请求。返回 dict。"""
+    """带 Cookie + 风控检测 + 有限重试的 B站 GET 请求。返回 dict。"""
     headers = dict(HEADERS)
     cookie_str = _bili_cookie_header()
     if cookie_str:
@@ -257,6 +285,21 @@ def _bili_get(url: str, params: dict, bvid_or_aid: str = '', timeout: int = 15):
     @_bili_retry()
     def _do_get():
         r = requests.get(url, params=params, headers=headers, timeout=timeout)
+        try:
+            status = int(getattr(r, 'status_code', 200) or 200)
+        except (TypeError, ValueError):
+            status = 200
+        if status == 412:
+            # HTTP 层 412 与 JSON code=-412 是两种不同的风控表现，统一转成可重试异常。
+            raise BilibiliRiskControlError(-412, 'HTTP 412 风控拦截', bvid_or_aid)
+        if status in (429, 500, 502, 503, 504):
+            retry_after = ''
+            try:
+                retry_after = r.headers.get('Retry-After', '')
+            except Exception:
+                pass
+            detail = f'HTTP {status}' + (f'，Retry-After={retry_after}s' if retry_after else '')
+            raise BilibiliTransientError(status, detail, bvid_or_aid)
         r.raise_for_status()
         d = r.json()
         _check_bili_risk(d, bvid_or_aid)
@@ -938,7 +981,7 @@ def resolve_bvid(link_or_bvid: str) -> str:
     if m:
         return m.group(1)
     if 'b23.tv' in s or 'bilibili.com' in s:
-        r = requests.get(s, headers=HEADERS, allow_redirects=True, timeout=15)
+        r = safe_request('GET', s, headers=HEADERS, timeout=15)
         m = re.search(r'(BV[0-9A-Za-z]{10})', r.url)
         if m:
             return m.group(1)
@@ -971,8 +1014,137 @@ def fetch_bili_tags(bvid: str) -> list:
         pass
     return []
 
+# ============================================================
+# OpenCLI 字幕 fallback（B站官方字幕不可用时）
+# ============================================================
+#
+# 背景：B站官方字幕接口在没有登录态 / 风控 IP 下经常返回空或 412，
+#      但桌面 OpenCLI（复用浏览器登录态）仍能读取自动字幕。
+# 策略：仅在官方字幕不可用时尝试；失败不影响主流程。
+# 关闭：BILI_OPENCLI_SUBTITLE=0；超时：BILI_OPENCLI_TIMEOUT（默认 60s）。
+# 覆盖可执行文件：OPENCLI_BIN。
+
+_OPENCLI_CACHE = {}
+
+
+def _resolve_opencli() -> str:
+    """解析 OpenCLI 入口；找不到时返回空字符串（不自动安装）。"""
+    override = os.environ.get('OPENCLI_BIN')
+    if override and os.path.isfile(override):
+        return override
+    return shutil.which('opencli') or shutil.which('opencli.cmd') or ''
+
+
+def _get_opencli_cmd() -> str:
+    """获取 OpenCLI 路径（首次调用时解析并缓存）。"""
+    if 'cmd' not in _OPENCLI_CACHE:
+        _OPENCLI_CACHE['cmd'] = _resolve_opencli()
+    return _OPENCLI_CACHE['cmd']
+
+
+def _opencli_invocation(exe: str, args: list) -> list:
+    """Windows 的 npm shim 是 .cmd；.ps1 需要经 PowerShell 启动。"""
+    lower = exe.lower()
+    if lower.endswith(('.cmd', '.bat')):
+        return [os.environ.get('COMSPEC', 'cmd.exe'), '/d', '/c', exe, *args]
+    if lower.endswith('.ps1'):
+        return ['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', exe, *args]
+    return [exe, *args]
+
+
+def _parse_opencli_subtitle_output(stdout: str) -> list:
+    """解析 OpenCLI 字幕 JSON；容忍前置的更新提示等非 JSON 文本。"""
+    text = (stdout or '').lstrip('\ufeff').strip()
+    if not text:
+        return []
+    data = None
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        starts = [i for i in (text.find('['), text.find('{')) if i >= 0]
+        if not starts:
+            return []
+        start = min(starts)
+        for closing in (']', '}'):
+            end = text.rfind(closing)
+            if end <= start:
+                continue
+            try:
+                data = json.loads(text[start:end + 1])
+                break
+            except json.JSONDecodeError:
+                continue
+    if isinstance(data, dict):
+        data = data.get('data') or data.get('items') or data.get('subtitles') or []
+    if not isinstance(data, list):
+        return []
+    items = []
+    for idx, item in enumerate(data, 1):
+        if not isinstance(item, dict):
+            continue
+        content = str(item.get('content') or item.get('text') or '').strip()
+        if not content:
+            continue
+        items.append({
+            'index': item.get('index', idx),
+            'from': item.get('from', ''),
+            'to': item.get('to', ''),
+            'content': content,
+        })
+    return items
+
+
+def fetch_bili_subtitle_via_opencli(bvid: str, timeout: float | None = None) -> dict | None:
+    """通过 OpenCLI 获取 B站自动字幕；不可用 / 失败时返回 None。"""
+    if os.environ.get('BILI_OPENCLI_SUBTITLE', '1') == '0':
+        return None
+    exe = _get_opencli_cmd()
+    if not exe:
+        return None
+    if timeout is None:
+        try:
+            timeout = float(os.environ.get('BILI_OPENCLI_TIMEOUT', '60'))
+        except ValueError:
+            timeout = 60.0
+    cmd = _opencli_invocation(exe, ['bilibili', 'subtitle', bvid, '-f', 'json'])
+    try:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding='utf-8',
+            errors='replace',
+            timeout=timeout,
+        )
+    except subprocess.TimeoutExpired:
+        print(f'[bilibili] OpenCLI 字幕超时 ({timeout:.0f}s)', file=sys.stderr)
+        return None
+    except Exception as e:
+        print(f'[bilibili] OpenCLI 字幕调用失败: {e}', file=sys.stderr)
+        return None
+    if proc.returncode != 0:
+        detail = (proc.stderr or '').strip()[:160]
+        print(f'[bilibili] OpenCLI 字幕返回码 {proc.returncode}: {detail}', file=sys.stderr)
+        return None
+    items = _parse_opencli_subtitle_output(proc.stdout)
+    if not items:
+        print('[bilibili] OpenCLI 未返回可用字幕', file=sys.stderr)
+        return None
+    text = '\n'.join(item['content'] for item in items)
+    print(f'[bilibili] OpenCLI 自动字幕：{len(items)} 段 / {len(text)} 字', file=sys.stderr)
+    return {
+        'available': True,
+        'lan': 'B站自动字幕（OpenCLI）',
+        'full_text': text,
+        'items': items,
+        'source': 'opencli-auto',
+        'note': '字幕来自 OpenCLI 取得的 B站自动字幕，非 UP 主上传的官方字幕。',
+    }
+
+
 def fetch_bili_subtitle(bvid: str, cid: int) -> dict:
-    """获取B站视频字幕。失败容错返回 {'available': False, 'note': ...}。"""
+    """获取B站视频字幕；官方字幕不可用时尝试 OpenCLI 自动字幕。"""
+    failure_note = ''
     try:
         d = _bili_get(
             'https://api.bilibili.com/x/player/wbi/v2',
@@ -994,11 +1166,18 @@ def fetch_bili_subtitle(bvid: str, cid: int) -> dict:
                 'available': True,
                 'lan': subs[0].get('lan_doc', ''),
                 'full_text': '\n'.join(lines),
+                'source': 'bilibili-cc',
                 'note': '字幕来自B站CC字幕接口',
             }
-        return {'available': False, 'note': '该视频UP主未上传字幕，建议结合视频简介、标签及社区资料生成精华内容'}
+        failure_note = '该视频UP主未上传字幕，建议结合视频简介、标签及社区资料生成精华内容'
     except Exception as e:
-        return {'available': False, 'note': f'字幕接口请求异常: {e}'}
+        failure_note = f'字幕接口请求异常: {e}'
+
+    fallback = fetch_bili_subtitle_via_opencli(bvid)
+    if fallback:
+        fallback['note'] = f"{fallback['note']}（官方字幕接口：{failure_note}）"
+        return fallback
+    return {'available': False, 'note': failure_note}
 
 def fetch_bili_top_replies(aid: int, top_n: int = 3) -> list:
     """获取B站视频热门评论。失败容错返回空列表。"""
@@ -1145,7 +1324,10 @@ def parse_repo(url: str) -> dict:
     """从GitHub URL解析 owner/repo。"""
     m = re.search(r'github\.com/([^/]+)/([^/?#]+)', url)
     if m:
-        return {'owner': m.group(1), 'repo': m.group(2).rstrip('.git')}
+        repo = m.group(2)
+        if repo.endswith('.git'):
+            repo = repo[:-4]
+        return {'owner': m.group(1), 'repo': repo}
     raise URLError(f"无法解析GitHub仓库地址: {url}")
 
 # ============================================================
@@ -1166,7 +1348,7 @@ def extract_weishi(link: str) -> dict:
     note = ''
 
     try:
-        r = requests.get(link, headers=WX_HEADERS, allow_redirects=True, timeout=20)
+        r = safe_request('GET', link, headers=WX_HEADERS, timeout=20)
         html = r.text
 
         from bs4 import BeautifulSoup
@@ -1843,13 +2025,20 @@ def resolve_douyin_url(link: str) -> dict:
 
     if not video_id:
         # 短链: v.douyin.com/<hashcode> → 302 重定向拿 video_id
+        # HEAD 可能被部分站点拒绝，失败时回退 GET；两者都走 safe_request 的逐跳校验。
         try:
-            r = requests.head(
-                link,
-                headers={'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148'},
-                allow_redirects=True,
-                timeout=10,
-            )
+            try:
+                r = safe_request(
+                    'HEAD', link,
+                    headers={'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148'},
+                    timeout=10,
+                )
+            except Exception:
+                r = safe_request(
+                    'GET', link,
+                    headers={'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 16_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148'},
+                    timeout=10,
+                )
             final = r.url
             m3 = re.search(r'/video/(\d{15,20})', final)
             if m3:
@@ -1986,7 +2175,8 @@ class SourceError(Exception):
     """来源抽取失败的结构化错误（便于 Agent / 调用方机读错误码）。
 
     - source: 出错的来源名（bilibili / youtube / ...）
-    - code:    机器可读错误码，如 E_EXTRACT_FAILED / E_DEP_MISSING / E_RISK
+    - code:    机器可读错误码，如 E_EXTRACT_FAILED / E_DEP_MISSING / E_RISK /
+               E_TRANSIENT / E_NETWORK
     - cause:   原始异常（若有）
     """
 
@@ -2022,6 +2212,12 @@ def extract(link: str) -> dict:
     except SourceError:
         # 已是结构化错误，原样上抛
         raise
+    except BilibiliRiskControlError as e:
+        raise SourceError(source, "E_RISK", str(e), cause=e)
+    except BilibiliTransientError as e:
+        raise SourceError(source, "E_TRANSIENT", str(e), cause=e)
+    except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as e:
+        raise SourceError(source, "E_NETWORK", f"{type(e).__name__}: {e}", cause=e)
     except Exception as e:
         # 将任意未捕获异常统一包装为 SourceError，便于调用方机读
         raise SourceError(source, "E_EXTRACT_FAILED", f"{type(e).__name__}: {e}", cause=e)
@@ -2132,6 +2328,7 @@ class LocalMarkdownSink:
                     content = f.read()
             else:
                 content = _build_markdown_content(data)
+            _validate_final_markdown(content, data)
             with open(path, "w", encoding="utf-8") as f:
                 f.write(content)
             print(f"[LocalMarkdown] ✅ 已写入本地 Markdown: {path}", file=sys.stderr)
@@ -2222,6 +2419,7 @@ def _build_context_for_source(data: dict) -> dict:
         'word_count': data.get('word_count', 0),
         'content_markdown': data.get('content_markdown', ''),
         'note': data.get('note', ''),
+        'disclaimer': _build_source_disclaimer(data, lang),
         'share_count': data.get('share_count', 0),
         # issue #4 新增: xhs / douyin / youtube 专用字段
         'item_id': data.get('item_id', '') or '',
@@ -2248,6 +2446,191 @@ def _build_context_for_source(data: dict) -> dict:
         'asr_backend': data.get('asr_backend', '') or '',
         'is_apple_platform': data.get('is_apple_platform', False),
     }
+
+
+_STRUCTURED_DRAFT_MARKERS = (
+    "TODO(结构化叙述)",
+    "原文锚点（写完此节后请删除本块）",
+)
+
+
+def _split_markdown_row(line: str) -> list:
+    """Split a Markdown table row on unescaped pipes."""
+    s = line.strip()
+    if s.startswith("|"):
+        s = s[1:]
+    if s.endswith("|") and not s.endswith("\\|"):
+        s = s[:-1]
+    cells = []
+    buf = []
+    escaped = False
+    for ch in s:
+        if escaped:
+            buf.append(ch)
+            escaped = False
+        elif ch == "\\":
+            buf.append(ch)
+            escaped = True
+        elif ch == "|":
+            cells.append("".join(buf).strip())
+            buf = []
+        else:
+            buf.append(ch)
+    cells.append("".join(buf).strip())
+    return cells
+
+
+def _markdown_table_errors(content: str) -> list:
+    errors = []
+    lines = content.splitlines()
+    in_fence = False
+    i = 0
+    while i < len(lines):
+        stripped = lines[i].strip()
+        if stripped.startswith("```"):
+            in_fence = not in_fence
+            i += 1
+            continue
+        if in_fence:
+            i += 1
+            continue
+        if stripped.startswith("|") and i + 1 < len(lines):
+            sep_cells = _split_markdown_row(lines[i + 1])
+            is_sep = bool(sep_cells) and all(re.fullmatch(r":?-{3,}:?", c) for c in sep_cells)
+            if is_sep:
+                header_cells = _split_markdown_row(lines[i])
+                if len(header_cells) != len(sep_cells):
+                    errors.append(f"table header/separator column mismatch at line {i + 1}")
+                j = i + 2
+                while j < len(lines) and lines[j].strip().startswith("|"):
+                    row_cells = _split_markdown_row(lines[j])
+                    if len(row_cells) != len(header_cells):
+                        errors.append(
+                            f"table row column mismatch at line {j + 1}: "
+                            f"{len(row_cells)} != {len(header_cells)}"
+                        )
+                    j += 1
+                i = j
+                continue
+        i += 1
+    return errors
+
+
+def _empty_section_errors(content: str) -> list:
+    errors = []
+    lines = content.splitlines()
+    in_fence = False
+    current = None
+    has_body = False
+    for idx, line in enumerate(lines, 1):
+        stripped = line.strip()
+        if stripped.startswith("```"):
+            in_fence = not in_fence
+            if current is not None and stripped:
+                has_body = True
+            continue
+        if in_fence:
+            if current is not None and stripped:
+                has_body = True
+            continue
+        if line.startswith("## "):
+            if current is not None and not has_body:
+                errors.append(f"empty section at line {current[0]}: {current[1]}")
+            current = (idx, line[3:].strip())
+            has_body = False
+            continue
+        if current is not None and stripped and not stripped.startswith("#"):
+            has_body = True
+    if current is not None and not has_body:
+        errors.append(f"empty section at line {current[0]}: {current[1]}")
+    return errors
+
+
+def _source_claim_errors(content: str, data: dict | None) -> list:
+    if not isinstance(data, dict):
+        return []
+    errors = []
+    source = data.get("source", "")
+    subtitle = data.get("subtitle") or {}
+    if not isinstance(subtitle, dict):
+        subtitle = {}
+    header = "\n".join(line for line in content.splitlines() if line.lstrip().startswith(">"))
+
+    if source in {"github", "webpage"}:
+        for marker in ("字幕来源", "UP主", "视频时长"):
+            if marker in header:
+                errors.append(f"non-video source contains video-only field: {marker}")
+
+    sub_source = str(subtitle.get("source", "") or "")
+    if sub_source == "opencli-auto" or "OpenCLI" in str(subtitle.get("lan", "")):
+        if "官方字幕" in content and "自动字幕" not in content and "非官方" not in content:
+            errors.append("OpenCLI auto-subtitle is presented as official subtitle")
+    elif subtitle.get("available") is False:
+        if re.search(r"字幕来源[：:]\s*官方字幕", content):
+            errors.append("unavailable subtitle is presented as official subtitle")
+    return errors
+
+
+def _validate_final_markdown(content: str, data: dict | None = None) -> None:
+    """Reject empty, unfinished, structurally broken, or source-mismatched Markdown."""
+    if not isinstance(content, str) or not content.strip():
+        raise ValueError("Markdown is empty.")
+    errors = []
+    found = [marker for marker in _STRUCTURED_DRAFT_MARKERS if marker in content]
+    if found:
+        errors.append(
+            "unfinished structured draft "
+            f"({', '.join(found)}); provide finalized Markdown via --ima-raw-md"
+        )
+    errors.extend(_markdown_table_errors(content))
+    errors.extend(_empty_section_errors(content))
+    errors.extend(_source_claim_errors(content, data))
+    if errors:
+        raise ValueError("Final Markdown validation failed: " + "; ".join(errors[:4]))
+
+
+def _build_source_disclaimer(data: dict, lang: str = "zh") -> str:
+    """Build a concise disclaimer that matches the actual source and extraction path."""
+    source = data.get("source", "")
+    subtitle = data.get("subtitle") or {}
+    if not isinstance(subtitle, dict):
+        subtitle = {}
+
+    video_sources = {"bilibili", "youtube", "xiaohongshu", "douyin", "weishi"}
+    subtitle_info = " ".join(
+        str(subtitle.get(key, "")) for key in ("lan", "note", "source")
+    )
+    is_asr = (
+        "ASR" in subtitle_info.upper()
+        or "语音识别" in subtitle_info
+        or "语音轉寫" in subtitle_info
+        or bool(data.get("asr_backend"))
+    )
+
+    if lang == "en":
+        if source == "github":
+            return "Generated from repository metadata and README; this is not a full code, security, or maintenance audit. Verify important claims in the repository."
+        if source == "webpage":
+            return "Generated from the extractable page content; extraction may be incomplete or the page may change. Verify important details against the original."
+        if source in video_sources and is_asr:
+            return "Based on automatic speech recognition (ASR), which may misrecognize words or numbers; visual information may be missing."
+        if source in video_sources and subtitle.get("available"):
+            return "Based on the available subtitles; facts have not been independently verified and visual details may be missing."
+        if source in video_sources:
+            return "No usable subtitles or transcript were obtained. Any external material is not a verbatim account of the video."
+        return "Automatically generated from the available source data; verify important details against the original."
+
+    if source == "github":
+        return "本文根据 GitHub 仓库资料与 README 自动整理，并非完整的代码、安全性或维护状况审查；重要信息请以仓库内容为准。"
+    if source == "webpage":
+        return "本文根据可提取的网页正文整理；正文可能不完整或随页面更新，重要信息请回到原文核对。"
+    if source in video_sources and is_asr:
+        return "本文依据音轨 AI 语音识别（ASR）转写整理，可能有用字或数字误识，且未必涵盖画面信息。"
+    if source in video_sources and subtitle.get("available"):
+        return "本文依据可取得的字幕整理，未独立核实字幕中的事实，且可能未涵盖画面信息。"
+    if source in video_sources:
+        return "未取得可用字幕或转写；若有外部资料补充，并非视频原声逐字内容。"
+    return "本文由可取得的来源资料自动整理；重要信息请对照原始内容核实。"
 
 
 _JINJA_ENV = jinja2.Environment(
@@ -2370,6 +2753,12 @@ def _upload_to_ima_raw(data: dict, source_url: str, external_md_path: str = ""):
                 return False
         md_content = _build_markdown_content(data)
 
+    try:
+        _validate_final_markdown(md_content, data)
+    except ValueError as e:
+        print(f"[IMA] ⚠️ 拒绝上传未完成的 Markdown: {e}", file=sys.stderr)
+        return False
+
     # 上传 Markdown 文件（check_repeated_names 在 upload_markdown_to_kb 内部执行）
     print(f"[IMA] 正在上传 Markdown 到知识库「{kb_name}」: {file_name}", file=sys.stderr)
     try:
@@ -2405,6 +2794,7 @@ def self_test() -> int:
     返回退出码：全部健康=0，有异常=1。不抽取任何内容。
     用途：当某平台改接口/反爬时，对应端点会变红，便于即时发现护城河损耗。
     """
+    _configure_stdio_utf8()
     print("=== URL Extract 来源健康探测 (self-test) ===\n", file=sys.stderr)
 
     # 1. 依赖工具
@@ -2414,6 +2804,7 @@ def self_test() -> int:
         "ffmpeg": shutil.which("ffmpeg"),
         "whisper": shutil.which("whisper") or shutil.which("whisper-cpp"),
         "defuddle": _get_defuddle_cmd()[0],
+        "opencli": _get_opencli_cmd(),
         "node": shutil.which("node"),
         "npm": shutil.which("npm"),
     }
@@ -2500,14 +2891,15 @@ def _load_card_builder():
 
 
 def main():
+    _configure_stdio_utf8()
     parser = argparse.ArgumentParser(description=f'通用内容精华抽取 v{__version__} (defuddle + IMA 集成)')
     parser.add_argument('link', nargs='?', help='链接（B站/GitHub/网页/微视）。使用 --self-test 时可省略')
     parser.add_argument('--output', '-o', default='extract_result.json', help='输出JSON路径')
     parser.add_argument('--upload-ima', action='store_true', help='抽取后导入 URL 到 IMA 知识库')
     parser.add_argument('--ima-kb', type=str, default='', help='目标 IMA 知识库名称（需配合 --upload-ima）')
-    parser.add_argument('--ima-raw', action='store_true', help='上传 Markdown 文档到 IMA「RAW」个人知识库')
-    parser.add_argument('--ima-raw-md', type=str, default='', help='指定外部 Markdown 文件路径，优先上传该文件（配合 --ima-raw 使用，用于 agent 生成的高质量精华文档）')
-    parser.add_argument('--local-out', type=str, default='', help='额外将结果写入本地 Markdown 目录（零依赖后备，与 IMA 并行；防止 IMA 单点故障）')
+    parser.add_argument('--ima-raw', action='store_true', help='上传最终 Markdown 到 IMA「RAW」；精炼模式必须同时提供 --ima-raw-md')
+    parser.add_argument('--ima-raw-md', type=str, default='', help='指定已完成的最终 Markdown 文件；可供 IMA 与 --local-out 使用')
+    parser.add_argument('--local-out', type=str, default='', help='将最终 Markdown 写入本地目录；精炼模式须同时提供 --ima-raw-md')
     parser.add_argument('--self-test', action='store_true', help='运行来源健康探测（依赖与端点可达性），不抽取任何内容')
     # B站 风控缓解参数（任一缺失则从对应环境变量读取，都缺失则不注入 Cookie）
     parser.add_argument('--sessdata', type=str, default=os.environ.get('BILIBILI_SESSDATA', ''), help='B站 SESSDATA Cookie，用于缓解风控（也可设环境变量 BILIBILI_SESSDATA）')
@@ -2515,17 +2907,19 @@ def main():
     parser.add_argument('--dedeuserid', type=str, default=os.environ.get('BILIBILI_DEDEUSERID', ''), help='B站 DedeUserID Cookie（也可设环境变量 BILIBILI_DEDEUSERID）')
     parser.add_argument('--wbi-sign', choices=['on', 'off'], default='off', help='是否对 B站 API 请求加 wbi 签名（默认 off。开启会增加一次 nav 接口调用，但能提高 view/player/reply 接口在风控 IP 上的成功率）')
     parser.add_argument('--lang', choices=['zh', 'en'], default='zh', help='输出语言：zh=简体中文（默认）/ en=English（影响 Markdown 渲染与 IMA 上传文档）')
-    parser.add_argument('--md', default='', help='额外输出一份 Markdown 文档到指定路径（内容受 --lang 影响）')
+    parser.add_argument('--md', default='', help='输出 Markdown 到指定路径；精炼题材会生成待 Agent 补写的草稿（内容受 --lang 影响）')
     parser.add_argument('--concise', action='store_true', help='精简模式（旧版纯裁剪，兼容开关）：Markdown 只输出内容主体（字幕/正文/转写/README）+ 末尾「重要声明」，省略概览表、评论、参考资料等其余章节（同时作用于 --md / --local-out / --ima-raw）')
-    parser.add_argument('--refined', action='store_true', help='精炼结构化模式（v2.10.0 起为**默认行为**，本参数显式声明即可）：脚本抽可判定字段（剂量/动作/周计划/评估阈值/FAQ/安全提示/文献/评测平台），模型写叙述部分；最终产物不含完整转写，也不产生转写留档文件（同时作用于 --md / --local-out / --ima-raw）')
+    parser.add_argument('--refined', action='store_true', help='精炼结构化草稿模式（默认）：脚本抽字段，Agent 根据骨架补写叙述；--md 输出草稿，--local-out / --ima-raw 仅接受已完成的 --ima-raw-md 文件')
     parser.add_argument('--full', action='store_true', help='完整模式（v2.10.0 新增）：保留概览表、评论、参考资料等全部章节，与 v2.9 之前的默认行为一致')
     # 訓練卡（教學題材 + 有劑量 -> 可打印卡片）v2.8.0
     parser.add_argument('--card', nargs='?', const='ask', choices=['ask', 'auto', 'off'], default='off',
-                        help='訓練卡功能：ask=判定為「教學題材+有劑量」時提示詢問使用者（預設行為）；auto=直接生成；off=關閉')
+                        help='訓練卡功能：ask=判定為「教學題材+有劑量」時提示詢問使用者；auto=直接生成；off=關閉（預設）')
     parser.add_argument('--card-video', type=str, default='', help='訓練卡抽幀用本地影片路徑（配合 --card auto）')
     parser.add_argument('--card-content', type=str, default='', help='訓練卡內容 JSON（動作/劑量/要點，配合 --card auto）')
     parser.add_argument('--card-out', type=str, default='', help='訓練卡輸出目錄（預設與 --output 同目錄）')
     parser.add_argument('--card-keywords', type=str, default='', help='訓練卡去浮水印關鍵字，逗號分隔（如 GYMZONE,bilibili）')
+    parser.add_argument('--card-style', type=str.upper, default='B', choices=['A', 'B', 'C', 'D'],
+                        help='訓練卡版式：A=雜誌編輯 / B=教練板（預設）/ C=訓練手帳 / D=瑞士極簡')
     args = parser.parse_args()
 
     # 健康探测模式：不抽取内容，仅检查依赖与端点
@@ -2576,6 +2970,7 @@ def main():
     data['concise'] = (mode == 'concise')
     data['refined'] = (mode == 'refined')
     data['markdown_mode'] = mode
+    data['markdown_status'] = 'ready'
 
     # ---- 結構化骨架（v2.9.0）：腳本先抽可判定字段，敘述部分交給模型 ----
     if mode == 'refined':
@@ -2597,6 +2992,7 @@ def main():
             if _sk['domain'] == 'generic':
                 print("[STRUCTURED] 題材未命中（評測 / 運動 / 教學 / 科研），回退為精簡模式以保留正文", file=sys.stderr)
             else:
+                data['markdown_status'] = 'draft'
                 _f = _sk['fields']
                 print(f"[STRUCTURED] 題材判定：{_sk['profile'].get('label', _sk['domain'])}"
                       f"（confidence={_sk['profile'].get('confidence')}）"
@@ -2615,6 +3011,7 @@ def main():
             _cand = _cb.detect_card_candidate(_text)
             data['card'] = {
                 'mode': args.card,
+                'style': args.card_style.lower(),
                 'eligible': _cand['eligible'],
                 'dose_hits': _cand['dose_hits'],
                 'marker_hits': _cand['marker_hits'],
@@ -2629,18 +3026,29 @@ def main():
             else:
                 print(f"\n[CARD] 未判定為教學題材（劑量命中 {_cand['dose_hits']} / 教學詞命中 {_cand['marker_hits']}），不生成訓練卡。", file=sys.stderr)
             if args.card == 'auto' and _cand['eligible']:
-                if not (args.card_video and args.card_content):
-                    print("[CARD] --card auto 需要同時提供 --card-video 與 --card-content，已跳過生成。", file=sys.stderr)
+                if not args.card_video:
+                    print("[CARD] --card auto 需要提供 --card-video；已跳過生成。", file=sys.stderr)
                 else:
                     try:
-                        with open(args.card_content, encoding='utf-8') as _f:
-                            _content = json.load(_f)
-                        _out = args.card_out or (os.path.dirname(os.path.abspath(args.output)) or '.')
-                        _kw = [k.strip() for k in args.card_keywords.split(',') if k.strip()]
-                        _res = _cb.build_card(args.card_video, _content, _out,
-                                              source_url=data.get('url', args.link), keywords=_kw)
-                        data['card']['result'] = _res
-                        print(f"[CARD] 訓練卡已生成: {_res['pdf']}", file=sys.stderr)
+                        if args.card_content:
+                            with open(args.card_content, encoding='utf-8') as _f:
+                                _content = json.load(_f)
+                            _content_source = 'manual'
+                        else:
+                            from .card_content import build_card_content
+                            _content = build_card_content(data)
+                            _content_source = 'auto'
+                        if not _content.get('exercises'):
+                            print("[CARD] 自動組卡沒有找到動作；請提供 --card-content 或確認字幕包含動作。", file=sys.stderr)
+                        else:
+                            _out = args.card_out or (os.path.dirname(os.path.abspath(args.output)) or '.')
+                            _kw = [k.strip() for k in args.card_keywords.split(',') if k.strip()]
+                            _res = _cb.build_card(args.card_video, _content, _out,
+                                                  source_url=data.get('url', args.link), keywords=_kw,
+                                                  card_style=args.card_style)
+                            _res['content_source'] = _content_source
+                            data['card']['result'] = _res
+                            print(f"[CARD] 訓練卡已生成（{_res.get('card_style_label', args.card_style)}，內容來源：{_content_source}）: {_res['pdf']}", file=sys.stderr)
                     except Exception as e:
                         print(f"[CARD] 生成失敗: {type(e).__name__}: {e}", file=sys.stderr)
 
@@ -2659,7 +3067,10 @@ def main():
         md = _build_markdown_content(data)
         with open(args.md, 'w', encoding='utf-8') as f:
             f.write(md)
-        print(f"\n✅ Markdown 已写出 -> {args.md}", file=sys.stderr)
+        if data.get('markdown_status') == 'draft':
+            print(f"\n⚠️ Markdown 草稿已写出 -> {args.md}（補完 TODO／原文錨點後，請用 --ima-raw-md 指定最終文件）", file=sys.stderr)
+        else:
+            print(f"\n✅ Markdown 已写出 -> {args.md}", file=sys.stderr)
 
     # 知识库写入（多 sink，任一成功即 ok；全失败才 exit 1，避免单点故障）
     sinks = _build_sinks(args)

@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>訓練卡樣式原型 · 4 個方向</title>
+  <link rel="stylesheet" href="gallery.css">
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div>
+        <div class="eyebrow">Training Card / Style Prototypes</div>
+        <h1>同一份訓練內容，<br><em>四種版面性格。</em></h1>
+        <p class="lede">
+          都用「6 個等長動作」的運動卡內容。重點不是裝飾，而是讓動作名稱、劑量、要點與週計劃在 A4 單頁上更容易掃讀。
+          點開任一原型可看完整頁面，Ctrl/Cmd + P 可直接列印。
+        </p>
+      </div>
+      <div class="meta">
+        <b>4 個方向</b><br>
+        A4 單頁 · 6 個動作<br>
+        同一份內容 · 可直接比較
+      </div>
+    </header>
+
+    <section class="grid" aria-label="訓練卡樣式原型">
+      <article class="card">
+        <div class="preview"><iframe src="editorial.html?embed=1" title="雜誌編輯風格預覽" loading="lazy"></iframe></div>
+        <div class="body">
+          <div class="swatches"><span style="background:#f5efe3"></span><span style="background:#1d1b18"></span><span style="background:#b83a2b"></span></div>
+          <div class="name">A · 雜誌編輯</div>
+          <p class="desc">奶油紙色、襯線標題、紅色重點。留白最多、標題最有氣勢，適合貼牆或存檔。</p>
+          <div class="tags"><span>留白多</span><span>襯線標題</span><span>編輯感</span></div>
+          <a class="open" href="editorial.html"><span>打開完整原型</span><span>→</span></a>
+          <a class="prod-link" href="rendered/A.html">正式模板預覽 →</a>
+        </div>
+      </article>
+
+      <article class="card">
+        <div class="preview"><iframe src="coach.html?embed=1" title="教練板風格預覽" loading="lazy"></iframe></div>
+        <div class="body">
+          <div class="swatches"><span style="background:#0d1a16"></span><span style="background:#c9f26b"></span><span style="background:#1b5c45"></span></div>
+          <div class="name">B · 教練板</div>
+          <p class="desc">深綠與萊姆色、模組卡與大劑量標籤。最像健身房教練板，適合快速掃視與勾選。</p>
+          <div class="tags"><span>對比強</span><span>劑量醒目</span><span>運動感</span></div>
+          <a class="open" href="coach.html"><span>打開完整原型</span><span>→</span></a>
+          <a class="prod-link" href="rendered/B.html">正式模板預覽 →</a>
+        </div>
+      </article>
+
+      <article class="card">
+        <div class="preview"><iframe src="notebook.html?embed=1" title="訓練手帳風格預覽" loading="lazy"></iframe></div>
+        <div class="body">
+          <div class="swatches"><span style="background:#fbf5e9"></span><span style="background:#3f6b57"></span><span style="background:#cbd9c4"></span></div>
+          <div class="name">C · 訓練手帳</div>
+          <p class="desc">暖紙色、圓角與柔和綠色。閱讀感親切，像個人訓練手帳，適合日常使用與打卡。</p>
+          <div class="tags"><span>柔和</span><span>手帳感</span><span>易讀</span></div>
+          <a class="open" href="notebook.html"><span>打開完整原型</span><span>→</span></a>
+          <a class="prod-link" href="rendered/C.html">正式模板預覽 →</a>
+        </div>
+      </article>
+
+      <article class="card">
+        <div class="preview"><iframe src="swiss.html?embed=1" title="瑞士極簡風格預覽" loading="lazy"></iframe></div>
+        <div class="body">
+          <div class="swatches"><span style="background:#ffffff"></span><span style="background:#111111"></span><span style="background:#1d4ed8"></span></div>
+          <div class="name">D · 瑞士極簡</div>
+          <p class="desc">白底、黑線、藍色重點。最克制、對比最強，資訊層級最清楚，適合正式列印與分享。</p>
+          <div class="tags"><span>極簡</span><span>網格</span><span>高可讀性</span></div>
+          <a class="open" href="swiss.html"><span>打開完整原型</span><span>→</span></a>
+          <a class="prod-link" href="rendered/D.html">正式模板預覽 →</a>
+        </div>
+      </article>
+    </section>
+
+    <p class="note">
+      <b>目前這些是樣式原型，不是最終量產模板。</b>
+      動作圖位置以「FRAME」示意；正式生成時會替換成影片裁切圖。選定方向後，再把該版型接回 `train_card.html.j2` 與卡片內容 JSON。
+    </p>
+  </div>
+</body>
+</html>

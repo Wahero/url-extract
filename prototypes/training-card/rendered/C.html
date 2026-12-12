@@ -1,0 +1,643 @@
+<!DOCTYPE html>
+<html lang="zh-Hans"><head><meta charset="utf-8">
+<title>瘦子真正应该练的，不是增肌，</title>
+<style>
+/* Shared A4 sheet + semantic structure. Themes override the variables. */
+:root {
+  --paper: #f6f1e7;
+  --ink: #1d1b18;
+  --muted: #6b6257;
+  --faint: #9a9083;
+  --accent: #b83a2b;
+  --accent-ink: #ffffff;
+  --card: #fffaf0;
+  --line: #ded4c3;
+  --thumb-a: #d9c9b2;
+  --thumb-b: #b9a58a;
+  --radius: 0px;
+  --shadow: none;
+  --sans: "Noto Sans CJK SC", "Microsoft YaHei", "PingFang SC", sans-serif;
+  --serif: "Noto Serif CJK SC", "Songti SC", "SimSun", serif;
+  --mono: "Cascadia Mono", "SFMono-Regular", Consolas, monospace;
+  --fs-body: 8.8pt;
+  --fs-small: 7.6pt;
+  --fs-label: 6.6pt;
+  --fs-name: 11.6pt;
+  --fs-dose: 9.2pt;
+  --gap: 4mm;
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html { background: #20241f; }
+body {
+  min-height: 100vh;
+  padding: 18mm 8mm;
+  font-family: var(--sans);
+  color: var(--ink);
+  background:
+    radial-gradient(circle at 15% 0%, rgba(255,255,255,.06), transparent 32%),
+    #20241f;
+  -webkit-print-color-adjust: exact;
+  print-color-adjust: exact;
+  -webkit-font-smoothing: antialiased;
+}
+
+.sheet {
+  width: 210mm;
+  min-height: 297mm;
+  margin: 0 auto;
+  padding: 9mm 10mm 8mm;
+  background: var(--paper);
+  color: var(--ink);
+  box-shadow: 0 24px 70px rgba(0,0,0,.35);
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap);
+  position: relative;
+}
+
+/* ---------- toolbar (screen only) ---------- */
+.toolbar {
+  width: 210mm;
+  margin: 0 auto 4mm;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: #e8eee9;
+  font-size: 10px;
+  letter-spacing: .04em;
+}
+.toolbar a { color: inherit; text-decoration: none; opacity: .75; }
+.toolbar a:hover { opacity: 1; }
+.toolbar button {
+  font: inherit;
+  color: #101510;
+  background: #c9f26b;
+  border: 0;
+  border-radius: 999px;
+  padding: 7px 13px;
+  cursor: pointer;
+}
+body.embed .toolbar { display: none; }
+body.embed { padding: 0; background: var(--paper); }
+body.embed .sheet { box-shadow: none; margin: 0; }
+
+/* ---------- masthead ---------- */
+.masthead {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 5mm;
+  align-items: end;
+}
+.eyebrow {
+  font-size: var(--fs-label);
+  font-weight: 700;
+  letter-spacing: .18em;
+  text-transform: uppercase;
+  color: var(--accent);
+  margin-bottom: 2mm;
+}
+.title {
+  font-size: 28pt;
+  line-height: 1.06;
+  letter-spacing: -.035em;
+  font-weight: 800;
+  max-width: 150mm;
+}
+.title em { font-style: normal; color: var(--accent); }
+.subtitle {
+  margin-top: 2.2mm;
+  font-size: 8.8pt;
+  line-height: 1.5;
+  color: var(--muted);
+}
+.badges {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 1.6mm;
+  padding-bottom: .5mm;
+}
+.badge {
+  font-size: 7.4pt;
+  font-weight: 700;
+  letter-spacing: .02em;
+  color: var(--accent-ink);
+  background: var(--accent);
+  border-radius: var(--radius);
+  padding: 1.5mm 2.6mm;
+  white-space: nowrap;
+}
+.badge.ghost {
+  color: var(--ink);
+  background: transparent;
+  border: .35mm solid var(--line);
+}
+
+/* ---------- hero ---------- */
+.hero {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 5mm;
+  padding: 3.2mm 4mm;
+  background: var(--card);
+  border: .35mm solid var(--line);
+  border-radius: var(--radius);
+}
+.hero.no-stat { grid-template-columns: auto 1fr; }
+.hero-mark {
+  width: 14mm;
+  height: 14mm;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  font-family: var(--serif);
+  font-size: 13pt;
+  font-weight: 800;
+  letter-spacing: -.04em;
+  color: var(--accent-ink);
+  background: var(--accent);
+  border-radius: 50%;
+}
+.hero-mark.has-image { border-radius: calc(var(--radius) * .8); background: transparent; }
+.hero-mark img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.hero-quote {
+  font-family: var(--serif);
+  font-size: 11.8pt;
+  line-height: 1.45;
+  font-weight: 700;
+}
+.hero-note {
+  margin-top: 1mm;
+  font-size: 7.8pt;
+  color: var(--muted);
+  line-height: 1.5;
+}
+.hero-stat {
+  text-align: right;
+  padding-left: 4mm;
+  border-left: .35mm solid var(--line);
+}
+.hero-stat strong {
+  display: block;
+  font-family: var(--mono);
+  font-size: 17pt;
+  line-height: 1;
+  color: var(--accent);
+}
+.hero-stat small {
+  display: block;
+  margin-top: 1mm;
+  font-size: 6.8pt;
+  letter-spacing: .08em;
+  color: var(--muted);
+}
+
+/* ---------- exercise grid ---------- */
+.exercise-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 3.2mm 3.8mm;
+}
+.exercise {
+  display: grid;
+  grid-template-columns: 25mm 1fr;
+  gap: 3mm;
+  min-height: 32mm;
+  padding: 2.4mm;
+  background: var(--card);
+  border: .35mm solid var(--line);
+  border-radius: var(--radius);
+  break-inside: avoid;
+}
+.thumb {
+  position: relative;
+  min-height: 27mm;
+  border-radius: calc(var(--radius) * .7);
+  overflow: hidden;
+  background:
+    linear-gradient(135deg, transparent 0 46%, rgba(255,255,255,.18) 46% 47%, transparent 47%),
+    linear-gradient(160deg, var(--thumb-a), var(--thumb-b));
+}
+.thumb img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  z-index: 0;
+}
+.thumb::after {
+  content: "";
+  position: absolute;
+  inset: 1.4mm;
+  border: .3mm solid rgba(255,255,255,.45);
+}
+.thumb-no {
+  position: absolute;
+  top: 1.2mm;
+  left: 1.6mm;
+  z-index: 1;
+  font-family: var(--mono);
+  font-size: 8.5pt;
+  font-weight: 700;
+  color: rgba(255,255,255,.9);
+  text-shadow: 0 1px 2px rgba(0,0,0,.35);
+}
+.thumb-label {
+  position: absolute;
+  bottom: 1.4mm;
+  left: 1.6mm;
+  z-index: 1;
+  font-size: 6pt;
+  letter-spacing: .08em;
+  color: rgba(255,255,255,.8);
+  text-shadow: 0 1px 2px rgba(0,0,0,.35);
+}
+.exercise-body { min-width: 0; display: flex; flex-direction: column; }
+.exercise-top {
+  display: flex;
+  align-items: baseline;
+  gap: 1.6mm;
+  min-width: 0;
+}
+.num {
+  font-family: var(--mono);
+  font-size: 7.4pt;
+  font-weight: 700;
+  color: var(--accent);
+  flex: none;
+}
+.name {
+  font-size: var(--fs-name);
+  line-height: 1.2;
+  font-weight: 800;
+  letter-spacing: -.02em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.en {
+  font-size: 6.2pt;
+  letter-spacing: .08em;
+  color: var(--faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.goal {
+  margin-top: .8mm;
+  font-size: 7.2pt;
+  color: var(--muted);
+}
+.dose {
+  margin-top: 1.6mm;
+  font-family: var(--mono);
+  font-size: var(--fs-dose);
+  line-height: 1.3;
+  font-weight: 700;
+  color: var(--ink);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  border-left: .7mm solid var(--accent);
+  padding: 1.1mm 2mm;
+}
+.dose small {
+  font-family: var(--sans);
+  font-size: 6.8pt;
+  font-weight: 500;
+  color: var(--muted);
+  margin-left: 1.2mm;
+}
+.points {
+  list-style: none;
+  margin-top: 1.4mm;
+  display: grid;
+  gap: .7mm;
+}
+.points li {
+  position: relative;
+  padding-left: 3.2mm;
+  font-size: 7.7pt;
+  line-height: 1.42;
+}
+.points li::before {
+  content: "·";
+  position: absolute;
+  left: .3mm;
+  top: -.1em;
+  font-size: 12pt;
+  color: var(--accent);
+}
+.advance {
+  margin-top: auto;
+  padding-top: 1.2mm;
+  font-size: 7.2pt;
+  line-height: 1.4;
+  color: var(--muted);
+}
+.advance b { color: var(--accent); font-weight: 700; }
+
+/* ---------- bottom panels ---------- */
+.bottom {
+  display: grid;
+  grid-template-columns: 1.05fr 1.1fr .9fr;
+  gap: 3.2mm;
+  margin-top: auto;
+}
+.bottom.two { grid-template-columns: 1.2fr 1fr; }
+.bottom.one { grid-template-columns: 1fr; }
+.panel {
+  padding: 2.8mm 3mm;
+  background: var(--card);
+  border-top: .8mm solid var(--ink);
+  border-radius: var(--radius);
+}
+.panel h3 {
+  font-size: 8.4pt;
+  font-weight: 800;
+  letter-spacing: .02em;
+  margin-bottom: 1.8mm;
+}
+.panel ul { list-style: none; display: grid; gap: 1mm; }
+.panel li {
+  position: relative;
+  padding-left: 3mm;
+  font-size: 7.4pt;
+  line-height: 1.42;
+}
+.panel li::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: .55em;
+  width: 1.2mm;
+  height: 1.2mm;
+  background: var(--accent);
+  border-radius: 50%;
+}
+.warn {
+  margin-top: 1.8mm;
+  padding: 1.4mm 2mm;
+  font-size: 6.8pt;
+  line-height: 1.45;
+  color: var(--ink);
+  background: color-mix(in srgb, var(--accent) 9%, transparent);
+  border-left: .6mm solid var(--accent);
+}
+.plan li { display: grid; grid-template-columns: 9mm 1fr; gap: 1.6mm; padding-left: 0; }
+.plan li::before { display: none; }
+.plan .day { font-weight: 700; color: var(--accent); font-family: var(--mono); font-size: 7pt; }
+.levels li { display: grid; grid-template-columns: 18mm 1fr; gap: 1.6mm; padding-left: 0; }
+.levels li::before { display: none; }
+.levels .range { font-family: var(--mono); font-weight: 700; color: var(--ink); font-size: 7pt; }
+
+/* ---------- notice + footer ---------- */
+.notice {
+  display: flex;
+  align-items: center;
+  gap: 2.4mm;
+  padding: 2.4mm 3mm;
+  background: var(--ink);
+  color: var(--paper);
+  border-radius: var(--radius);
+  font-size: 7.4pt;
+  line-height: 1.4;
+}
+.notice b {
+  flex: none;
+  background: var(--accent);
+  color: var(--accent-ink);
+  padding: .8mm 1.6mm;
+  border-radius: calc(var(--radius) * .6);
+  font-size: 6.6pt;
+  letter-spacing: .06em;
+}
+.footer {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 4mm;
+  align-items: end;
+  padding-top: 2.4mm;
+  border-top: .35mm solid var(--line);
+  font-size: 6.4pt;
+  line-height: 1.5;
+  color: var(--muted);
+}
+.footer b { color: var(--ink); }
+.footer .fine { text-align: right; max-width: 80mm; }
+
+@media screen and (max-width: 720px) {
+  body { padding: 6mm 4mm; }
+  .sheet { width: 100%; min-height: auto; padding: 7mm; }
+  .toolbar { width: 100%; }
+  .exercise-grid, .bottom { grid-template-columns: 1fr; }
+  .masthead { grid-template-columns: 1fr; }
+  .badges { flex-direction: row; flex-wrap: wrap; align-items: flex-start; }
+}
+
+@media print {
+  @page { size: A4 portrait; margin: 0; }
+  html, body { background: #fff; padding: 0; }
+  .toolbar, .screen-only { display: none !important; }
+  .sheet {
+    width: 210mm;
+    min-height: 297mm;
+    margin: 0;
+    box-shadow: none;
+    page-break-after: avoid;
+  }
+}body.theme-notebook {
+  --paper: #fbf5e9;
+  --ink: #2f332b;
+  --muted: #7a7568;
+  --faint: #a59d8b;
+  --accent: #3f6b57;
+  --accent-ink: #f7fbf5;
+  --card: #fffdf7;
+  --line: #e3d9c7;
+  --thumb-a: #cbd9c4;
+  --thumb-b: #8fae99;
+  --radius: 12px;
+  --serif: "Noto Serif CJK SC", "Songti SC", "SimSun", serif;
+}
+
+body.theme-notebook .sheet {
+  background:
+    radial-gradient(circle at 92% 4%, rgba(63,107,87,.08), transparent 24%),
+    repeating-linear-gradient(180deg, transparent 0 7.6mm, rgba(63,107,87,.035) 7.6mm 7.8mm),
+    var(--paper);
+}
+body.theme-notebook .masthead { border-bottom: .45mm dashed #c9bb9f; padding-bottom: 3mm; }
+body.theme-notebook .title { font-family: var(--serif); font-size: 29pt; font-weight: 700; }
+body.theme-notebook .title em { color: var(--accent); font-style: italic; }
+body.theme-notebook .badge { background: #e7efe4; color: #2f4f40; border-radius: 999px; }
+body.theme-notebook .badge.ghost { background: transparent; border-color: #c9bb9f; }
+body.theme-notebook .hero {
+  background: #eef3ea;
+  border: .35mm dashed #c4d3c2;
+  border-radius: 14px;
+}
+body.theme-notebook .hero-mark { background: #3f6b57; border-radius: 12px; }
+body.theme-notebook .hero-quote { font-size: 12.2pt; }
+body.theme-notebook .exercise {
+  border: 0;
+  box-shadow: 0 1px 2px rgba(60,50,30,.04), 0 5px 16px rgba(60,50,30,.045);
+  border-radius: 12px;
+}
+body.theme-notebook .thumb { border-radius: 9px; }
+body.theme-notebook .dose {
+  background: #e7efe4;
+  border-left: 0;
+  border-radius: 7px;
+  color: #2f4f40;
+  font-family: var(--sans);
+  font-size: 9.6pt;
+}
+body.theme-notebook .dose small { color: #6f7f73; }
+body.theme-notebook .panel { background: #f4efe2; border-top: 0; border-radius: 12px; }
+body.theme-notebook .panel h3 { color: #3f6b57; }
+body.theme-notebook .notice { background: #3f6b57; color: #f7fbf5; border-radius: 10px; }
+body.theme-notebook .footer { border-top-color: #d8ccb6; }</style></head>
+<body class="theme-notebook">
+<main class="sheet">
+
+  <header class="masthead">
+    <div class="masthead-main">
+      <div class="eyebrow">TRAINING CARD / 等长力量</div>
+      <h1 class="title">瘦子真正应该练的，不是增肌，<br><em>而是这种力量</em></h1>
+<p class="subtitle">6 个等长动作 · 零器械 · 每周 3 次 · 每次约 15 分钟</p>    </div>
+    <div class="badges">
+<span class="badge">每周 3 次</span><span class="badge">7 / 10 强度</span><span class="badge ghost">12 周周期</span>    </div>
+  </header>
+
+  <section class="hero">
+      <div class="hero-mark">ISO</div>
+    <div class="hero-text">
+<p class="hero-quote">“不是把肌肉练大，而是学会在静止角度持续发力。”</p><p class="hero-note">先测俯卧撑底端保持时间，再按等级选起点。</p>    </div>
+    <div class="hero-stat">
+      <strong>7/10</strong>
+<small>长保持强度</small>    </div>
+  </section>
+
+  <section class="exercise-grid" aria-label="训练动作">
+    <article class="exercise">
+      <div class="thumb" aria-hidden="true">
+        <span class="thumb-no">01</span>
+<span class="thumb-label">动作图 / FRAME</span>      </div>
+      <div class="exercise-body">
+        <div class="exercise-top">
+          <span class="num">01</span>
+          <h2 class="name">俯卧撑底端保持</h2>
+<span class="en">PUSH-UP HOLD</span>        </div>
+<p class="goal">推力 · 胸肩三头</p><p class="dose">4 组 × 20–30 秒<small>组间 1 分钟</small></p>        <ul class="points">
+<li>胸口离地约一拳，手肘夹紧身体。</li><li>用力“推开地面”，身体保持一条直线。</li>        </ul>
+<p class="advance"><b>进阶：</b>太难改跪姿；太简单把脚抬高或背包。</p>      </div>
+    </article>
+    <article class="exercise">
+      <div class="thumb" aria-hidden="true">
+        <span class="thumb-no">02</span>
+<span class="thumb-label">动作图 / FRAME</span>      </div>
+      <div class="exercise-body">
+        <div class="exercise-top">
+          <span class="num">02</span>
+          <h2 class="name">深度分腿蹲</h2>
+<span class="en">SPLIT SQUAT</span>        </div>
+<p class="goal">腿部 · 髋伸肌</p><p class="dose">每条腿 4 轮 × 20–30 秒<small>底部保持</small></p>        <ul class="points">
+<li>后膝几乎贴地，前膝位于脚趾上方。</li><li>疲劳时保持低位，不要慢慢往上浮。</li>        </ul>
+<p class="advance"><b>进阶：</b>背包增加难度；可扶墙保持平衡。</p>      </div>
+    </article>
+    <article class="exercise">
+      <div class="thumb" aria-hidden="true">
+        <span class="thumb-no">03</span>
+<span class="thumb-label">动作图 / FRAME</span>      </div>
+      <div class="exercise-body">
+        <div class="exercise-top">
+          <span class="num">03</span>
+          <h2 class="name">克服式等长</h2>
+<span class="en">OVERCOMING ISO</span>        </div>
+<p class="goal">全身 · 最大发力</p><p class="dose">5 次 × 3–5 秒<small>瞬间全力</small></p>        <ul class="points">
+<li>毛巾弯举、双手合掌或推门框。</li><li>从零瞬间加到全力，发力时呼气。</li>        </ul>
+<p class="advance"><b>进阶：</b>不要慢慢加力；这是短时全力推。</p>      </div>
+    </article>
+    <article class="exercise">
+      <div class="thumb" aria-hidden="true">
+        <span class="thumb-no">04</span>
+<span class="thumb-label">动作图 / FRAME</span>      </div>
+      <div class="exercise-body">
+        <div class="exercise-top">
+          <span class="num">04</span>
+          <h2 class="name">空心体保持</h2>
+<span class="en">HOLLOW BODY</span>        </div>
+<p class="goal">核心 · 抗伸展</p><p class="dose">4 轮 × 20–30 秒<small>下背贴地</small></p>        <ul class="points">
+<li>下背始终贴地，肩膀和双脚微抬。</li><li>用鼻子小口呼吸，不要靠憋气。</li>        </ul>
+<p class="advance"><b>进阶：</b>屈膝、双臂收胸前是入门版本。</p>      </div>
+    </article>
+    <article class="exercise">
+      <div class="thumb" aria-hidden="true">
+        <span class="thumb-no">05</span>
+<span class="thumb-label">动作图 / FRAME</span>      </div>
+      <div class="exercise-body">
+        <div class="exercise-top">
+          <span class="num">05</span>
+          <h2 class="name">靠墙倒立</h2>
+<span class="en">WALL HANDSTAND</span>        </div>
+<p class="goal">肩部 · 支撑</p><p class="dose">4 组 × 10 → 30 秒<small>逐步进阶</small></p>        <ul class="points">
+<li>双手推地、主动耸肩，头在双臂之间。</li><li>控制下降，用脚一步步走下来。</li>        </ul>
+<p class="advance"><b>进阶：</b>做不到可改屈体支撑（Pike）。</p>      </div>
+    </article>
+    <article class="exercise">
+      <div class="thumb" aria-hidden="true">
+        <span class="thumb-no">06</span>
+<span class="thumb-label">动作图 / FRAME</span>      </div>
+      <div class="exercise-body">
+        <div class="exercise-top">
+          <span class="num">06</span>
+          <h2 class="name">L 字支撑</h2>
+<span class="en">L-SIT</span>        </div>
+<p class="goal">核心 · 髋屈肌</p><p class="dose">5–10 秒 → 20 秒<small>椅子支撑</small></p>        <ul class="points">
+<li>手臂锁直，把椅子往外推，肩膀下沉。</li><li>耸肩靠关节悬挂是常见错误。</li>        </ul>
+<p class="advance"><b>进阶：</b>双脚踩地向下压是入门版本。</p>      </div>
+    </article>
+  </section>
+
+  <section class="bottom">
+    <div class="panel">
+      <h3>执行要点</h3>
+      <ul><li>长保持用约 7/10 力，最后 5 秒像在咬牙硬撑。</li><li>短推撑要瞬间全力，动作越快越好。</li><li>每周记录一次保持时间，试着多坚持几秒。</li><li>关节疼（不只是灼烧感）立刻停止。</li></ul>
+<p class="warn">发力时呼气，千万别憋气；未满 18 岁跳过全力推。</p>    </div>
+    <div class="panel">
+      <h3>本周安排</h3>
+      <ul class="plan">
+<li><span class="day">周一</span><span>俯卧撑 / 分腿蹲 / L 字支撑</span></li>
+<li><span class="day">周二</span><span>休息，或轻度肌腱训练</span></li>
+<li><span class="day">周三</span><span>克服式 / 空心体 / 靠墙倒立</span></li>
+<li><span class="day">周四</span><span>休息</span></li>
+<li><span class="day">周五</span><span>重复周一</span></li>
+<li><span class="day">周末</span><span>散步、球类或休息</span></li>
+      </ul>
+    </div>
+    <div class="panel">
+      <h3>自测等级</h3>
+      <ul class="levels">
+<li><span class="range">< 15 秒</span><span>每次从跪姿开始</span></li>
+<li><span class="range">15–30 秒</span><span>按整套计划训练</span></li>
+<li><span class="range">30–60 秒</span><span>背包或抬脚增加难度</span></li>
+<li><span class="range">> 60 秒</span><span>挑战完整 L 字支撑 / 倒立</span></li>
+      </ul>
+    </div>
+  </section>
+
+  <div class="notice"><b>使用声明</b><span>本训练卡仅供个人学习与私人参考使用，不得用于任何商业用途（不可商用）、不得转载、不得作为商业培训或产品素材。</span></div>
+
+  <footer class="footer">
+    <div>
+<b>来源</b>：B站 BV14jxt6xEPE · UP主：男性进化论 · 字幕：OpenCLI 自动字幕（非官方）<br>      <b>版权：</b>图中画面版权归原作者及原发布平台所有；本卡片为个人学习用途的衍生整理，完整出处见页尾。
+    </div>
+    <div class="fine">
+      <b>声明：</b>剂量与研究数字均为视频转述，未独立核验原始文献；正式使用或引用前请对照原视频与原始文献核实。本工具请勿用于生产环境。
+    </div>
+  </footer>
+
+</main>
+</body></html>
