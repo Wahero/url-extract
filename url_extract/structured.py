@@ -25,6 +25,12 @@ TEMPLATES_DIR = Path(__file__).parent / "templates"
 # --------------------------------------------------------------------------
 
 PROFILE_KEYWORDS = {
+    "review": [
+        "评测", "测评", "实测", "跑分", "显卡", "显存", "帧率", "硬件", "装机",
+        "性价比", "对比", "开箱", "二手", "保修", "驱动", "散热器", "电源",
+        "主板", "处理器", "生产力", "算力", "带宽", "渲染", "剪辑", "游戏",
+        "值得买", "值不值", "参数", "benchmark", "fps", "gpu", "cpu",
+    ],
     "sports": [
         "训练", "健身", "动作", "组数", "保持", "等长", "俯卧撑", "深蹲", "硬拉",
         "拉伸", "柔韧", "核心", "引体向上", "卧推", "哑铃", "杠铃", "自重",
@@ -44,6 +50,7 @@ PROFILE_KEYWORDS = {
 }
 
 PROFILE_LABELS = {
+    "review": "评测 / 硬件",
     "sports": "运动 / 健身",
     "tutorial": "教学 / 技能",
     "research": "科研 / 论文",
@@ -52,6 +59,19 @@ PROFILE_LABELS = {
 # 各题材的章节骨架：(key, 标题, 体裁)
 #   体裁 narrative → 模型写；其余体裁由脚本按抽取结果生成
 SECTION_SPECS = {
+    "review": [
+        ("positioning", "内容定位", "narrative"),
+        ("conclusion", "一句话结论", "narrative"),
+        ("platform", "评测对象与测试平台", "platform"),
+        ("keydata", "关键性能数据", "narrative"),
+        ("pros", "优势与亮点", "narrative"),
+        ("cons", "短板与局限", "narrative"),
+        ("fit", "适合谁 / 不适合谁", "narrative"),
+        ("caveats", "注意事项与避坑", "narrative"),
+        ("faq", "常见疑问", "faq"),
+        ("refs", "参考依据", "refs"),
+        ("rights", "原片出处与版权", "rights"),
+    ],
     "sports": [
         ("positioning", "视频定位", "narrative"),
         ("conclusion", "一句话结论", "narrative"),
@@ -101,6 +121,15 @@ SECTION_SPECS = {
 
 # 叙述位提示：按题材分开，避免串模板
 NARRATIVE_HINTS = {
+    "review": {
+        "positioning": "用 2–3 句说明这次评测测的是什么产品、测哪几个维度（游戏 / 生产力 / AI 等）、结论倾向",
+        "conclusion": "用 1 句给出最核心的取舍结论（引用原文关键词，不要引入原文没有的说法）",
+        "keydata": "用 Markdown 表格列出关键跑分与实测数据，每行注明该数字的出处（视频画面 / 同源文本 / 官方规格 / 第三方跑分库）",
+        "pros": "用 3–6 条要点列出被验证的优势，每条附原文关键词",
+        "cons": "用 3–6 条要点列出被验证的短板与适用边界，每条附原文关键词",
+        "fit": "分两组写：适合谁 / 不适合谁，各自给判断依据",
+        "caveats": "列出购买 / 使用前的硬性前提、验卡要点与时效性风险（价格、保修、驱动），有争议处标注「未确认」",
+    },
     "sports": {
         "positioning": "用 2–3 句说明这条内容讲的是什么训练体系、适合谁看",
         "conclusion": "用 1 句给出最核心的结论（引用原文关键词，不要引入原文没有的说法）",
@@ -129,6 +158,15 @@ NARRATIVE_HINTS = {
 
 # 叙述位锚点关键词：按题材分开
 ANCHOR_KEYWORDS = {
+    "review": {
+        "positioning": ("这次", "本期", "评测", "测试", "实测", "性价比"),
+        "conclusion": ("所以", "结论", "性价比", "值得", "值不值", "建议"),
+        "keydata": ("分", "帧", "跑分", "得分", "成绩", "速度", "带宽"),
+        "pros": ("优势", "强", "不错", "亮点", "支持", "能跑"),
+        "cons": ("短板", "缺点", "不支持", "拉胯", "坑", "不划算", "别"),
+        "fit": ("适合", "不建议", "别买", "值不值", "如果"),
+        "caveats": ("注意", "别", "避坑", "保修", "二手", "验", "驱动"),
+    },
     "sports": {
         "positioning": ("这就是", "本期", "这期", "核心", "所谓", "专门", "第一个"),
         "conclusion": ("所以", "这就是", "关键", "重点", "真正", "力量"),
@@ -164,8 +202,12 @@ def split_sentences(text: str) -> list:
     return [p.strip() for p in parts if p and p.strip()]
 
 
+# 强特征词：命中即基本可确定题材（用于避免「游戏」「数据」这类泛词的误判）
+REVIEW_STRONG = ("显卡", "显存", "跑分", "装机", "硬件", "帧率", "评测", "实测", "测评")
+
+
 def detect_profile(text: str) -> dict:
-    """判定题材：运动 / 教学 / 科研。命中过少返回 domain=None。"""
+    """判定题材：评测/硬件 / 运动 / 教学 / 科研。命中过少返回 domain=None。"""
     if not text:
         return {"domain": None, "label": "", "confidence": 0.0, "keywords": []}
     low = text.lower()
@@ -178,7 +220,12 @@ def detect_profile(text: str) -> dict:
             if c:
                 found.append((kw, c))
         hits[domain] = found
-        scores[domain] = sum(c for _, c in found)
+        # 同一关键词重复出现不重复加权（避免标题堆词刷分）
+        scores[domain] = sum(min(c, 2) for _, c in found)
+    # 强特征加权：评测题材的判定不能被「游戏 / 数据」这类泛词带偏
+    strong = sum(1 for kw in REVIEW_STRONG if kw in text)
+    if strong:
+        scores["review"] = scores.get("review", 0) + strong * 3
     domain = max(scores, key=lambda k: scores[k])
     if scores[domain] < 3:
         return {"domain": None, "label": "", "confidence": 0.0,
@@ -451,6 +498,28 @@ def collect_text(data: dict) -> str:
     return "\n".join(parts)
 
 
+def collect_body_text(data: dict) -> str:
+    """收集正文文本（不含标题）——用于 FAQ 抽取。
+
+    标题常以问句写成（「……还在保？」），直接当 FAQ 会把标题+简介拼成假问答，
+    因此 FAQ 只从简介 / 正文 / 转写 / 标签中抽取。
+    """
+    parts = []
+    for key in ("desc", "description", "content_markdown", "transcript"):
+        v = data.get(key)
+        if isinstance(v, str) and v.strip():
+            parts.append(v)
+    sub = data.get("subtitle") or {}
+    if isinstance(sub, dict):
+        v = sub.get("full_text")
+        if isinstance(v, str) and v.strip():
+            parts.append(v)
+    tags = data.get("tags") or []
+    if isinstance(tags, list):
+        parts.append(" ".join(str(t) for t in tags))
+    return "\n".join(parts)
+
+
 def build_skeleton(data: dict) -> dict:
     """构建结构化骨架：题材判定 + 可判定字段 + 待写叙述位。"""
     text = collect_text(data)
@@ -461,7 +530,7 @@ def build_skeleton(data: dict) -> dict:
         "doses": extract_doses(text, require_cue=False),
         "weekly_plan": extract_weekly_plan(text),
         "levels": extract_levels(text),
-        "faq": extract_faq(text),
+        "faq": extract_faq(collect_body_text(data)),
         "safety": extract_safety(text),
         "refs": extract_refs(text),
     }
@@ -481,6 +550,7 @@ def build_skeleton(data: dict) -> dict:
         "fields": fields,
         "sections": sections,
         "transcript": text,
+        "desc": data.get("desc", "") or "",
     }
 
 
@@ -646,6 +716,29 @@ def _render_findings(skeleton) -> str:
     return "\n".join(f"- {r['context'][:120]}" for r in refs[:8])
 
 
+def _render_platform(skeleton) -> str:
+    """评测平台：从视频简介的「硬件清单」行解析成表格（确定性字段）。"""
+    desc = skeleton.get("desc", "") or ""
+    rows = []
+    for line in desc.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        for sep in ("：", ":"):
+            if sep in line:
+                k, v = line.split(sep, 1)
+                k, v = k.strip(), v.strip()
+                if k and v:
+                    rows.append((k, v))
+                break
+    if not rows:
+        return ""
+    out = ["| 项目 | 配置 |", "|------|------|"]
+    for k, v in rows:
+        out.append(f"| {k} | {v} |")
+    return "\n".join(out)
+
+
 def _render_narrative(key, skeleton) -> str:
     """叙述位：给出待写提示 + 原文锚点（模型据此撰写，最终不留锚点块）。"""
     domain = skeleton.get("domain", "generic")
@@ -698,6 +791,8 @@ def build_sections(skeleton: dict) -> list:
             body = _render_keypoints(skeleton)
         elif kind == "findings":
             body = _render_findings(skeleton)
+        elif kind == "platform":
+            body = _render_platform(skeleton)
         else:
             body = ""
         out.append({"title": sec["title"], "body": body, "kind": kind})
@@ -738,8 +833,10 @@ def _header_lines(data: dict, skeleton: dict) -> list:
     sub = data.get("subtitle") or {}
     if isinstance(sub, dict) and sub.get("available"):
         lines.append(f"字幕来源：{sub.get('lan') or '官方字幕'}")
-    else:
+    elif _is_asr(data):
         lines.append("字幕来源：UP 主未提供官方字幕，本文档依据视频简介与音轨 AI 语音识别（ASR）转写整理")
+    else:
+        lines.append("字幕来源：UP 主未提供官方字幕，本文档依据视频简介、标签与公开资料整理（非视频原声转写）")
     return lines
 
 
@@ -762,6 +859,7 @@ def render_structured_markdown(data: dict, skeleton: dict = None) -> str:
         "version": data.get("version", ""),
         "is_asr": _is_asr(data),
         "subtitle_available": bool((data.get("subtitle") or {}).get("available")),
+        "no_transcript": not _is_asr(data) and not bool((data.get("subtitle") or {}).get("available")),
         "sections": sections,
     }
     return tpl.render(**ctx)

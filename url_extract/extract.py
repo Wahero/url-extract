@@ -68,7 +68,7 @@ import jinja2
 CST = timezone(timedelta(hours=8))
 
 # 版本号（单一来源，与 pyproject.toml 保持同步）
-__version__ = '2.9.0'
+__version__ = '2.10.0'
 
 # 通用 UA（所有请求都用）
 _UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
@@ -2516,8 +2516,9 @@ def main():
     parser.add_argument('--wbi-sign', choices=['on', 'off'], default='off', help='是否对 B站 API 请求加 wbi 签名（默认 off。开启会增加一次 nav 接口调用，但能提高 view/player/reply 接口在风控 IP 上的成功率）')
     parser.add_argument('--lang', choices=['zh', 'en'], default='zh', help='输出语言：zh=简体中文（默认）/ en=English（影响 Markdown 渲染与 IMA 上传文档）')
     parser.add_argument('--md', default='', help='额外输出一份 Markdown 文档到指定路径（内容受 --lang 影响）')
-    parser.add_argument('--concise', action='store_true', help='精简模式：Markdown 只输出内容主体（字幕/正文/转写/README）+ 末尾「重要声明」，省略概览表、评论、参考资料等其余章节（同时作用于 --md / --local-out / --ima-raw）')
-    parser.add_argument('--refined', action='store_true', help='精炼结构化模式（v2.9.0）：取代「精简=只裁剪+整块转写」的预设行为。脚本抽可判定字段（剂量/动作/周计划/评估阈值/FAQ/安全提示/文献），模型写叙述部分；最终产物不含完整转写，也不产生转写留档文件（同时作用于 --md / --local-out / --ima-raw）')
+    parser.add_argument('--concise', action='store_true', help='精简模式（旧版纯裁剪，兼容开关）：Markdown 只输出内容主体（字幕/正文/转写/README）+ 末尾「重要声明」，省略概览表、评论、参考资料等其余章节（同时作用于 --md / --local-out / --ima-raw）')
+    parser.add_argument('--refined', action='store_true', help='精炼结构化模式（v2.10.0 起为**默认行为**，本参数显式声明即可）：脚本抽可判定字段（剂量/动作/周计划/评估阈值/FAQ/安全提示/文献/评测平台），模型写叙述部分；最终产物不含完整转写，也不产生转写留档文件（同时作用于 --md / --local-out / --ima-raw）')
+    parser.add_argument('--full', action='store_true', help='完整模式（v2.10.0 新增）：保留概览表、评论、参考资料等全部章节，与 v2.9 之前的默认行为一致')
     # 訓練卡（教學題材 + 有劑量 -> 可打印卡片）v2.8.0
     parser.add_argument('--card', nargs='?', const='ask', choices=['ask', 'auto', 'off'], default='off',
                         help='訓練卡功能：ask=判定為「教學題材+有劑量」時提示詢問使用者（預設行為）；auto=直接生成；off=關閉')
@@ -2565,12 +2566,19 @@ def main():
     data['extracted_at'] = datetime.now(tz=CST).strftime('%Y-%m-%d %H:%M:%S')
     data['version'] = __version__
     data['lang'] = args.lang
-    data['concise'] = bool(args.concise)
-    data['refined'] = bool(args.refined)
-    data['markdown_mode'] = 'refined' if args.refined else ('concise' if args.concise else 'full')
+    # v2.10.0：默认输出改为「精炼结构化」；--full 回退完整版，--concise 保留旧纯裁剪
+    if args.concise:
+        mode = 'concise'
+    elif args.full:
+        mode = 'full'
+    else:
+        mode = 'refined'
+    data['concise'] = (mode == 'concise')
+    data['refined'] = (mode == 'refined')
+    data['markdown_mode'] = mode
 
     # ---- 結構化骨架（v2.9.0）：腳本先抽可判定字段，敘述部分交給模型 ----
-    if args.refined:
+    if mode == 'refined':
         _st = _load_structured()
         if _st is None:
             print("[STRUCTURED] 警告: 無法載入 structured 模組，回退為精簡模式", file=sys.stderr)
@@ -2587,7 +2595,7 @@ def main():
                 'fallback': _sk['domain'] == 'generic',
             }
             if _sk['domain'] == 'generic':
-                print("[STRUCTURED] 題材未命中（運動 / 教學 / 科研），回退為精簡模式以保留正文", file=sys.stderr)
+                print("[STRUCTURED] 題材未命中（評測 / 運動 / 教學 / 科研），回退為精簡模式以保留正文", file=sys.stderr)
             else:
                 _f = _sk['fields']
                 print(f"[STRUCTURED] 題材判定：{_sk['profile'].get('label', _sk['domain'])}"
