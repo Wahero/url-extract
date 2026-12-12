@@ -294,10 +294,15 @@ def test_english_card_labels():
 
 
 def test_crop_frame_uses_normalized_coordinates():
-    import numpy as np
-    img = np.zeros((100, 200, 3), dtype=np.uint8)
-    out = cb.crop_frame(img, [0.5, 0.5, 0.5, 0.5])
-    assert out.shape == (50, 100, 3)
+    class FakeImage:
+        shape = (100, 200, 3)
+
+        def __getitem__(self, key):
+            ys, xs = key
+            return (ys.start, ys.stop, xs.start, xs.stop)
+
+    out = cb.crop_frame(FakeImage(), [0.5, 0.5, 0.5, 0.5])
+    assert out == (50, 100, 100, 200)
 
 
 def test_cropped_thumb_class():
