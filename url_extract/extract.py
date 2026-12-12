@@ -3045,7 +3045,7 @@ def main():
                             _kw = [k.strip() for k in args.card_keywords.split(',') if k.strip()]
                             _res = _cb.build_card(args.card_video, _content, _out,
                                                   source_url=data.get('url', args.link), keywords=_kw,
-                                                  card_style=args.card_style)
+                                                  card_style=args.card_style, lang=args.lang)
                             _res['content_source'] = _content_source
                             data['card']['result'] = _res
                             print(f"[CARD] 訓練卡已生成（{_res.get('card_style_label', args.card_style)}，內容來源：{_content_source}）: {_res['pdf']}", file=sys.stderr)

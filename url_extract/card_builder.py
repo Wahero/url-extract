@@ -40,6 +40,21 @@ PERSONAL_USE_NOTICE = (
 COPYRIGHT_NOTICE = (
     "图中画面版权归原作者及原发布平台所有；本卡片为个人学习用途的衍生整理，完整出处见页尾。"
 )
+PERSONAL_USE_NOTICE_EN = (
+    "This training card is for personal study and private reference only. "
+    "Do not use it commercially, repost it, or use it as training or product material."
+)
+COPYRIGHT_NOTICE_EN = (
+    "The copyright of the video frames belongs to the original creator and platform. "
+    "This card is a derivative summary for personal study; see the footer for the full source."
+)
+CARD_DISCLAIMER = (
+    "剂量与研究数字均为视频转述，未独立核验原始文献；正式使用或引用前请对照原视频与原始文献核实。本工具请勿用于生产环境。"
+)
+CARD_DISCLAIMER_EN = (
+    "Doses and research figures are as stated in the video and were not independently verified. "
+    "Check the original video and papers before formal use or citation. This tool is not intended for production use."
+)
 
 # 四套版式：A 雜誌 / B 教練板（預設）/ C 手帳 / D 瑞士極簡
 CARD_STYLES = {
@@ -488,10 +503,14 @@ def render_card_html(context: dict, template_dir: str = None, style: str = None)
     tpl = env.get_template('train_card.html.j2')
     ctx = dict(context)
     chosen = normalize_card_style(style or ctx.get('card_style', CARD_STYLE_DEFAULT))
+    lang = str(ctx.get('card_lang') or ctx.get('lang') or 'zh').lower()
+    card_lang = 'en' if lang.startswith('en') else 'zh'
     ctx['card_style'] = chosen
     ctx['card_style_label'] = CARD_STYLE_LABELS.get(chosen, '')
-    ctx.setdefault('personal_use_notice', PERSONAL_USE_NOTICE)
-    ctx.setdefault('copyright_notice', COPYRIGHT_NOTICE)
+    ctx['card_lang'] = card_lang
+    ctx.setdefault('personal_use_notice', PERSONAL_USE_NOTICE_EN if card_lang == 'en' else PERSONAL_USE_NOTICE)
+    ctx.setdefault('copyright_notice', COPYRIGHT_NOTICE_EN if card_lang == 'en' else COPYRIGHT_NOTICE)
+    ctx.setdefault('card_disclaimer', CARD_DISCLAIMER_EN if card_lang == 'en' else CARD_DISCLAIMER)
     ctx.setdefault('version', CARD_VERSION)
     ctx.setdefault('badges', [])
     ctx.setdefault('exercises', [])
@@ -563,7 +582,7 @@ def build_card(video_path: str, content: dict, out_dir: str, source_url: str = '
                keywords=(), wm_rects=(), template_path: str = '',
                remove_wm: bool = True, subtitle_ratio: float = 0.84,
                hero_frame=None, max_frames: int = 1200,
-               card_style: str = CARD_STYLE_DEFAULT):
+               card_style: str = CARD_STYLE_DEFAULT, lang: str = 'zh'):
     """
     构建训练卡：抽帧 → 去水印 → HTML → A4 单页 PDF。
 
@@ -581,6 +600,7 @@ def build_card(video_path: str, content: dict, out_dir: str, source_url: str = '
     img_dir = os.path.join(out_dir, 'card_img')
     os.makedirs(img_dir, exist_ok=True)
     style = normalize_card_style(card_style)
+    card_lang = 'en' if str(lang or 'zh').lower().startswith('en') else 'zh'
 
     exercises = list(content.get('exercises') or [])
     wanted = []
@@ -666,10 +686,13 @@ def build_card(video_path: str, content: dict, out_dir: str, source_url: str = '
         'levels': content.get('levels', []),
         'levels_title': content.get('levels_title', '自测等级'),
         'source_lines': content.get('source_lines', []),
-        'card_disclaimer': content.get('card_disclaimer', ''),
-        'personal_use_notice': PERSONAL_USE_NOTICE,
-        'copyright_notice': COPYRIGHT_NOTICE,
+        'card_disclaimer': content.get('card_disclaimer') or (
+            CARD_DISCLAIMER_EN if card_lang == 'en' else CARD_DISCLAIMER
+        ),
+        'personal_use_notice': PERSONAL_USE_NOTICE_EN if card_lang == 'en' else PERSONAL_USE_NOTICE,
+        'copyright_notice': COPYRIGHT_NOTICE_EN if card_lang == 'en' else COPYRIGHT_NOTICE,
         'card_style': style,
+        'card_lang': card_lang,
     }
     html = render_card_html(ctx, style=style)
     html_path = os.path.join(out_dir, 'card.html')
@@ -685,7 +708,8 @@ def build_card(video_path: str, content: dict, out_dir: str, source_url: str = '
         'pdf_scale': scale,
         'card_style': style,
         'card_style_label': CARD_STYLE_LABELS.get(style, ''),
-        'personal_use_notice': PERSONAL_USE_NOTICE,
+        'card_lang': card_lang,
+        'personal_use_notice': ctx['personal_use_notice'],
     }
 
 
@@ -706,6 +730,7 @@ def main():
     ap.add_argument('--hero-frame', default='', help='横幅帧时间（秒）')
     ap.add_argument('--card-style', type=str.upper, default=CARD_STYLE_DEFAULT, choices=['A', 'B', 'C', 'D'],
                     help='卡片版式：A=杂志编辑 / B=教练板（默认）/ C=训练手帐 / D=瑞士极简')
+    ap.add_argument('--lang', choices=['zh', 'en'], default='zh', help='卡片语言：zh=中文（默认）/ en=English')
     ap.add_argument('--detect-only', action='store_true', help='只做题材检测，不生成卡片')
     args = ap.parse_args()
 
@@ -748,7 +773,8 @@ def main():
     res = build_card(args.video, content, args.out, source_url=args.source_url,
                      keywords=keywords, wm_rects=rects, template_path=args.wm_template,
                      remove_wm=not args.no_watermark, subtitle_ratio=args.subtitle_ratio,
-                     hero_frame=args.hero_frame or None, card_style=args.card_style)
+                     hero_frame=args.hero_frame or None, card_style=args.card_style,
+                     lang=args.lang)
     print(json.dumps({k: v for k, v in res.items() if k != 'watermark_report'},
                      ensure_ascii=False, indent=2))
     print('watermark_report:', json.dumps(res['watermark_report'], ensure_ascii=False)[:600])

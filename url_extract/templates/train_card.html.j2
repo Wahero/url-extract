@@ -48,7 +48,7 @@
       <div class="thumb" aria-hidden="true">
         {% if ex.image %}<img src="{{ ex.image }}" alt="">{% endif %}
         <span class="thumb-no">{{ '%02d' % loop.index }}</span>
-        {% if not ex.image %}<span class="thumb-label">动作图 / FRAME</span>{% endif %}
+        {% if not ex.image %}<span class="thumb-label">{% if card_lang == 'en' %}FRAME{% else %}动作图 / FRAME{% endif %}</span>{% endif %}
       </div>
       <div class="exercise-body">
         <div class="exercise-top">
@@ -61,7 +61,7 @@
         <ul class="points">
           {% for p in ex.points or [] %}<li>{{ p }}</li>{% endfor %}
         </ul>
-        {% if ex.advance %}<p class="advance"><b>进阶：</b>{{ ex.advance }}</p>{% endif %}
+        {% if ex.advance %}<p class="advance"><b>{% if card_lang == 'en' %}Progress: {% else %}进阶：{% endif %}</b>{{ ex.advance }}</p>{% endif %}
       </div>
     </article>
     {% endfor %}
@@ -73,14 +73,14 @@
   <section class="bottom{% if has_plan and has_levels %}{% elif has_plan or has_levels %} two{% else %} one{% endif %}">
     {% if tips %}
     <div class="panel">
-      <h3>{{ tips_title | default('执行要点') }}</h3>
+      <h3>{{ tips_title | default('Key points' if card_lang == 'en' else '执行要点') }}</h3>
       <ul>{% for t in tips %}<li>{{ t }}</li>{% endfor %}</ul>
       {% if warn %}<p class="warn">{{ warn }}</p>{% endif %}
     </div>
     {% endif %}
     {% if has_plan %}
     <div class="panel">
-      <h3>{{ plan_title | default('本周安排') }}</h3>
+      <h3>{{ plan_title | default('Weekly plan' if card_lang == 'en' else '本周安排') }}</h3>
       <ul class="plan">
         {% for p in plan %}
         {% if p is mapping %}<li><span class="day">{{ p.day }}</span><span>{{ p.text }}</span></li>
@@ -91,7 +91,7 @@
     {% endif %}
     {% if has_levels %}
     <div class="panel">
-      <h3>{{ levels_title | default('自测等级') }}</h3>
+      <h3>{{ levels_title | default('Test & safety' if card_lang == 'en' else '自测等级') }}</h3>
       <ul class="levels">
         {% for lv in levels %}
         {% if lv is mapping %}<li><span class="range">{{ lv.range }}</span><span>{{ lv.text }}</span></li>
@@ -102,15 +102,15 @@
     {% endif %}
   </section>
 
-  <div class="notice"><b>使用声明</b><span>{{ personal_use_notice }}</span></div>
+  <div class="notice"><b>{% if card_lang == 'en' %}USAGE{% else %}使用声明{% endif %}</b><span>{{ personal_use_notice }}</span></div>
 
   <footer class="footer">
     <div>
       {% for line in source_lines %}{{ line|safe }}<br>{% endfor %}
-      <b>版权：</b>{{ copyright_notice }}
+      <b>{% if card_lang == 'en' %}Copyright: {% else %}版权：{% endif %}</b>{{ copyright_notice }}
     </div>
     <div class="fine">
-      <b>声明：</b>{{ card_disclaimer | default('剂量与研究数字均为视频转述，未独立核验原始文献；正式使用或引用前请对照原视频与原始文献核实。本工具请勿用于生产环境。', true) }}
+      <b>{% if card_lang == 'en' %}Disclaimer: {% else %}声明：{% endif %}</b>{{ card_disclaimer }}
     </div>
   </footer>
 

@@ -16,7 +16,7 @@
 
 <sub align="center">头图为内置 SMIL 动效的 SVG（无 JS、无外部依赖）。若你的浏览器/GitHub 未播放动画，会静态显示，构图不受影响；静态版见 <a href="assets/url-extract-banner.png">PNG</a>。</sub>
 
-[![Tests](https://img.shields.io/badge/tests-359%20passed-brightgreen)](tests/)
+[![Tests](https://img.shields.io/badge/tests-360%20passed-brightgreen)](tests/)
 [![Python](https://img.shields.io/badge/python-3.10%2B-blue)](pyproject.toml)
 [![CI](https://github.com/Wahero/url-extract/actions/workflows/test.yml/badge.svg)](.github/workflows/test.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
@@ -229,7 +229,7 @@ python3 -m url_extract.card_builder --video video.mp4 --content card_content.jso
 # 产出：训练卡.pdf（A4 单页）+ card.html + card_img/*.jpg（已去水印）
 ```
 
-卡片版式可选 `A` 杂志编辑 / `B` 教练板（默认）/ `C` 训练手帐 / `D` 瑞士极简；`extract.py` 也接受 `--card-style`。
+卡片版式可选 `A` 杂志编辑 / `B` 教练板（默认）/ `C` 训练手帐 / `D` 瑞士极简；`extract.py` 也接受 `--card-style`。卡片支持 `--lang en`，会同步切换卡片标签与使用声明为英文。
 
 需要的额外依赖（都可缺，缺了降级）：`opencv-python`、`playwright` + Chromium、`ffmpeg`、`tesseract`。
 完整参数表与内容 JSON 结构见 [SKILL.md](SKILL.md) 的「步骤 2.5：训练卡」。
@@ -548,7 +548,7 @@ python3 -m url_extract.card_builder --video video.mp4 --content card_content.jso
 # Output: 训练卡.pdf (single A4 page) + card.html + card_img/*.jpg (watermarks removed)
 ```
 
-Card styles: `A` editorial / `B` coach (default) / `C` notebook / `D` Swiss. `extract.py` also accepts `--card-style`.
+Card styles: `A` editorial / `B` coach (default) / `C` notebook / `D` Swiss. `extract.py` also accepts `--card-style`. Cards support `--lang en` to switch labels and notices to English.
 
 Extra dependencies (all optional, everything degrades gracefully): `opencv-python`, `playwright` + Chromium, `ffmpeg`, `tesseract`.
 The full flag list and the content JSON schema live in [SKILL.md](SKILL.md) under "Step 2.5: Training Card".

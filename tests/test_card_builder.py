@@ -261,3 +261,32 @@ def test_extract_card_auto_uses_structured_content():
     src = Path(extract.__file__).read_text(encoding='utf-8')
     assert 'from .card_content import build_card_content' in src
     assert 'build_card_content(data)' in src
+
+
+def test_english_card_labels():
+    ctx = {
+        'title': 'Bone Training',
+        'title_accent': 'Stronger Bones',
+        'subtitle': '5 methods',
+        'lang': 'en',
+        'badges': [{'text': '3 days/week'}],
+        'exercises': [{
+            'name': 'Step-Off Jump', 'en': 'STEP-OFF', 'goal': 'Impact',
+            'dose': '3 × 10', 'dose_note': 'rest 1 min',
+            'points': ['Land softly'], 'advance': 'Build to 50/day', 'image': '',
+        }],
+        'tips': ['Keep it quiet'], 'tips_title': 'Key points', 'warn': 'Stop if bone pain',
+        'plan': [{'day': 'Day 1', 'text': 'Jumps + split squat'}],
+        'levels': [{'range': 'Baseline', 'text': 'Record jump distance'}],
+        'source_lines': ['<b>Source</b>: test'],
+    }
+    html = cb.render_card_html(ctx, style='B')
+    assert 'Key points' in html
+    assert 'Weekly plan' in html
+    assert 'Test &amp; safety' in html or 'Test & safety' in html
+    assert 'USAGE' in html
+    assert 'Copyright:' in html
+    assert 'Disclaimer:' in html
+    assert 'Progress:' in html
+    assert '进阶：' not in html
+    assert '使用声明' not in html

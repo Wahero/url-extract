@@ -249,7 +249,7 @@ python3 -m url_extract.card_builder --video /path/to/video.mp4 --content card_co
 | `C` | 训练手帐 | 暖纸色、圆角、柔和绿色 |
 | `D` | 瑞士极简 | 白底、黑线、严格网格、高可读性 |
 
-`extract.py` 同样接受 `--card-style A|B|C|D`，默认 `B`。
+`extract.py` 同样接受 `--card-style A|B|C|D`，默认 `B`。卡片也支持 `--lang en`：标签、使用声明与页尾会切换为英文，内容 JSON 请一并使用英文。
 
 content JSON 结构（`plan` / `levels` 为可选，缺省时只显示「执行要点」面板）：
 
