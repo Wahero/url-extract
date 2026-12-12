@@ -20,7 +20,7 @@
 [![Python](https://img.shields.io/badge/python-3.10%2B-blue)](pyproject.toml)
 [![CI](https://github.com/Wahero/url-extract/actions/workflows/test.yml/badge.svg)](.github/workflows/test.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green)](LICENSE)
-[![Version](https://img.shields.io/badge/version-2.8.0-blue)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-2.9.0-blue)](CHANGELOG.md)
 
 **[简体中文](#-简体中文) · [English](#-english)**
 
@@ -96,6 +96,16 @@
 ```
 
 **你能拿它做什么：** 直接读 / 存成 Markdown / 丢进知识库 / 交给 AI 继续加工。
+
+### 不想看那么多章节？用 `--refined`（v2.9 默认）
+
+「精炼」不等于「把一大块转写甩给你」。`--refined` 会先判定题材（**运动 / 教学 / 科研**），再由脚本把可判定的信息抽成表格——**剂量、动作清单、周计划、评估阈值、FAQ、安全提示、文献引用**——模型只负责把原理、结论、进展写成要点。
+
+结果长这样（示意）：「关键动作与剂量」是一张表，每个动作一行，写清组数、秒数、常见错误；「周计划」是一张周一到周日的表；「自测与评估标准」把「不到 15 秒 / 15–30 秒 / 30–60 秒」列成阈值表。
+
+- 最终文档**不含整块转写**，也不会额外产出「完整转写.md」之类的转写档案。
+- 题材不在三类之内（vlog、闲聊等）会自动回退到旧的精简模式，正文不会丢。
+- 想保留旧行为（纯裁剪）仍然可以：`--concise`。
 
 ### 不想看那么多章节？用 `--concise`
 

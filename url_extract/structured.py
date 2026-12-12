@@ -1,0 +1,734 @@
+"""结构化输出模式（--refined）：脚本抽可判定字段，模型写叙述部分。
+
+设计要点（v2.9.0）
+----------------
+* 题材覆盖：运动/健身、教学/技能、科研/论文三类；判定依据标题、简介、标签、转写正文。
+* 混合策略（C 案）：脚本负责**可判定字段**（剂量、动作、周计划、评估阈值、FAQ、
+  安全提示、文献引用），模型只负责**叙述部分**（定位、结论、原理、进展等）。
+  每个叙述段给出「原文锚点」，降低模型脱离原文发挥的风险。
+* 硬规则：
+  1. 最终 Markdown **不得包含完整转写全文**；
+  2. **不产生转写留档文件**（转写只作为工作态留在 result.json 的 structured.transcript）；
+  3. 末尾「重要声明」必须保留，且不得套用与实际来源不符的措辞。
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+
+TEMPLATES_DIR = Path(__file__).parent / "templates"
+
+# --------------------------------------------------------------------------
+# 题材判定
+# --------------------------------------------------------------------------
+
+PROFILE_KEYWORDS = {
+    "sports": [
+        "训练", "健身", "动作", "组数", "保持", "等长", "俯卧撑", "深蹲", "硬拉",
+        "拉伸", "柔韧", "核心", "引体向上", "卧推", "哑铃", "杠铃", "自重",
+        "热身", "肌肉", "肌腱", "力量", "耐力", "增肌", "减脂", "跑步", "跳跃",
+        "瑜伽", "普拉提", "壶铃", "平板支撑", "波比跳", "组", "秒", "轮",
+    ],
+    "tutorial": [
+        "教程", "教学", "步骤", "怎么做", "如何", "技巧", "入门", "演示", "练习",
+        "课程", "讲解", "操作", "手把手", "小白", "零基础", "指南", "攻略",
+        "安装", "配置", "设置", "使用", "实操", "注意事项",
+    ],
+    "research": [
+        "研究", "论文", "综述", "实验", "数据", "期刊", "荟萃", "样本", "显著",
+        "机制", "证据", "假说", "统计", "对照", "结论是", "文献", "meta",
+        "study", "trial", "review", "journal",
+    ],
+}
+
+PROFILE_LABELS = {
+    "sports": "运动 / 健身",
+    "tutorial": "教学 / 技能",
+    "research": "科研 / 论文",
+}
+
+# 各题材的章节骨架：(key, 标题, 体裁)
+#   体裁 narrative → 模型写；其余体裁由脚本按抽取结果生成
+SECTION_SPECS = {
+    "sports": [
+        ("positioning", "视频定位", "narrative"),
+        ("conclusion", "一句话结论", "narrative"),
+        ("mechanism", "核心原理", "narrative"),
+        ("actions", "关键动作与剂量", "actions"),
+        ("method", "训练法则", "narrative"),
+        ("plan", "周计划", "plan"),
+        ("progress", "预期进展", "narrative"),
+        ("levels", "自测与评估标准", "levels"),
+        ("faq", "常见疑问", "faq"),
+        ("safety", "安全提示", "safety"),
+        ("refs", "研究依据", "refs"),
+        ("rights", "原片出处与版权", "rights"),
+    ],
+    "tutorial": [
+        ("positioning", "内容定位", "narrative"),
+        ("conclusion", "一句话结论", "narrative"),
+        ("steps", "步骤要点", "steps"),
+        ("keypoints", "操作要领与常见错误", "keypoints"),
+        ("plan", "练习计划", "plan"),
+        ("levels", "掌握程度评估", "levels"),
+        ("faq", "常见疑问", "faq"),
+        ("safety", "注意事项", "safety"),
+        ("refs", "参考依据", "refs"),
+        ("rights", "原出处与版权", "rights"),
+    ],
+    "research": [
+        ("positioning", "研究定位", "narrative"),
+        ("conclusion", "核心结论", "narrative"),
+        ("question", "研究问题与背景", "narrative"),
+        ("findings", "关键发现", "findings"),
+        ("method", "方法与数据", "narrative"),
+        ("evidence", "证据强度与出处", "refs"),
+        ("limits", "局限与争议", "narrative"),
+        ("faq", "常见疑问", "faq"),
+        ("rights", "原出处与版权", "rights"),
+    ],
+    "generic": [
+        ("positioning", "内容定位", "narrative"),
+        ("conclusion", "一句话结论", "narrative"),
+        ("points", "内容要点", "narrative"),
+        ("faq", "常见疑问", "faq"),
+        ("refs", "参考依据", "refs"),
+        ("rights", "原出处与版权", "rights"),
+    ],
+}
+
+# 叙述位提示：按题材分开，避免串模板
+NARRATIVE_HINTS = {
+    "sports": {
+        "positioning": "用 2–3 句说明这条内容讲的是什么训练体系、适合谁看",
+        "conclusion": "用 1 句给出最核心的结论（引用原文关键词，不要引入原文没有的说法）",
+        "mechanism": "用 3–6 条要点解释「为什么有效」的机制，每条附原文关键词",
+        "method": "提炼可执行的训练原则（强度、频率、进阶方式），写成 2–5 条",
+        "progress": "说明阶段与时间预期（多久见效、各阶段会看到什么变化）",
+    },
+    "tutorial": {
+        "positioning": "用 2–3 句说明这份教程教什么、适合什么基础的人",
+        "conclusion": "用 1 句给出最关键的结论或效果",
+        "points": "把正文拆成 4–8 条要点，每条是一个完整的信息单元",
+    },
+    "research": {
+        "positioning": "用 2–3 句说明这项研究/综述讲的是什么问题、结论是什么",
+        "conclusion": "用 1 句给出核心结论（附原文关键数据）",
+        "question": "交代研究问题、被研究对象与背景设定",
+        "method": "交代实验/研究方法、样本与主要指标",
+        "limits": "说明方法的局限、适用边界与争议点",
+    },
+    "generic": {
+        "positioning": "用 2–3 句说明这份内容讲的是什么",
+        "conclusion": "用 1 句给出最核心的结论",
+        "points": "把正文拆成 4–8 条要点",
+    },
+}
+
+# 叙述位锚点关键词：按题材分开
+ANCHOR_KEYWORDS = {
+    "sports": {
+        "positioning": ("这就是", "本期", "这期", "核心", "所谓", "专门", "第一个"),
+        "conclusion": ("所以", "这就是", "关键", "重点", "真正", "力量"),
+        "mechanism": ("因为", "原因", "研究", "综述", "神经", "力量", "适应", "证据", "角度"),
+        "method": ("原则", "规则", "方法", "强度", "频率", "每周", "轮", "不要", "避免"),
+        "progress": ("最初几周", "个月", "适应", "变化", "进步", "见效", "预期", "会"),
+    },
+    "tutorial": {
+        "positioning": ("这就是", "今天", "本期", "核心", "专门"),
+        "conclusion": ("所以", "这就是", "关键", "重点"),
+        "points": ("首先", "其次", "然后", "最后", "第一", "第二", "第三"),
+    },
+    "research": {
+        "positioning": ("研究", "综述", "问题", "目的", "我们"),
+        "conclusion": ("结论", "发现", "结果", "表明", "所以"),
+        "question": ("研究", "问题", "目的", "假设", "背景"),
+        "method": ("方法", "样本", "实验", "试验", "荟萃", "分析"),
+        "limits": ("局限", "不足", "争议", "不一定", "不能", "未必", "样本"),
+    },
+    "generic": {
+        "positioning": ("这就是", "今天", "本期", "核心"),
+        "conclusion": ("所以", "这就是", "关键", "重点"),
+        "points": ("首先", "其次", "然后", "最后", "第一", "第二"),
+    },
+}
+
+
+def split_sentences(text: str) -> list:
+    """按中英文句末标点切句，保留标点。"""
+    if not text:
+        return []
+    parts = re.split(r"(?<=[。！？!?；;])|\n+", text)
+    return [p.strip() for p in parts if p and p.strip()]
+
+
+def detect_profile(text: str) -> dict:
+    """判定题材：运动 / 教学 / 科研。命中过少返回 domain=None。"""
+    if not text:
+        return {"domain": None, "label": "", "confidence": 0.0, "keywords": []}
+    low = text.lower()
+    scores = {}
+    hits = {}
+    for domain, kws in PROFILE_KEYWORDS.items():
+        found = []
+        for kw in kws:
+            c = low.count(kw.lower())
+            if c:
+                found.append((kw, c))
+        hits[domain] = found
+        scores[domain] = sum(c for _, c in found)
+    domain = max(scores, key=lambda k: scores[k])
+    if scores[domain] < 3:
+        return {"domain": None, "label": "", "confidence": 0.0,
+                "keywords": sorted({k for k, _ in hits[domain]}, key=len, reverse=True)[:8]}
+    total = sum(scores.values()) or 1
+    return {
+        "domain": domain,
+        "label": PROFILE_LABELS[domain],
+        "confidence": round(scores[domain] / total, 3),
+        "keywords": sorted({k for k, _ in hits[domain]}, key=len, reverse=True)[:8],
+    }
+
+
+# --------------------------------------------------------------------------
+# 可判定字段抽取
+# --------------------------------------------------------------------------
+
+# 体裁优先级：越高越像「剂量」
+DOSE_PATTERNS = [
+    ("组×秒", r"\d+\s*组[^。；;]{0,12}?\d+\s*(?:到|至|~|-|–)\s*\d+\s*秒", 5),
+    ("轮×秒", r"\d+\s*轮[^。；;]{0,12}?\d+\s*(?:到|至|~|-|–)\s*\d+\s*秒", 5),
+    ("组数", r"\d+\s*组", 3),
+    ("轮次", r"\d+\s*轮", 3),
+    ("次数", r"\d+\s*次", 3),
+    ("频率", r"每周\s*\d+(?:\s*(?:到|至|-|–)\s*\d+)?\s*次", 4),
+    ("时长区间", r"\d+\s*(?:到|至|~|-|–)\s*\d+\s*秒", 3),
+    ("秒数", r"\d+\s*秒", 1),
+    ("时长", r"\d+\s*分钟", 1),
+]
+DOSE_PRIORITY = {k: p for k, _, p in DOSE_PATTERNS}
+DOSE_CUES = ("组", "轮", "次", "每", "保持", "练", "做", "重复", "频率")
+
+WEEKDAY_RE = re.compile(r"周([一二三四五六日天])([：:、,，]?\s*)([^。；;\n]{2,140})")
+ACTION_RE = re.compile(
+    r"第([一二三四五六七八九十\d]+)个(?:保持)?动作[：:]\s*([^。；;\n，,]{2,20})"
+    r"|动作\s*([一二三四五六七八九十\d])[：:]\s*([^。；;\n，,]{2,20})"
+)
+LEVEL_WORDS = ("不到", "少于", "低于", "超过", "高于", "以上", "以下", "介于")
+CITE_RE = re.compile(r"([A-Z][A-Za-z&.\u4e00-\u9fff'\- ]{1,28}?)\s*(?:等人)?\s*[（(](\d{4})[）)]")
+JOURNAL_RE = re.compile(r"《([^》]{2,40})》")
+TRIAL_RE = re.compile(r"涵盖\s*(\d{1,4})\s*项(?:研究|试验|研究综述)")
+SAFETY_WORDS = ("咨询医生", "立刻停止", "停止", "未满", "疼痛", "关节疼", "憋气",
+                 "高血压", "安全规则", "受伤", "风险", "不要憋气", "不适", "警示")
+QUESTION_STARTS = ("为什么", "能不能", "是不是", "可不可以", "会不会", "怎么", "如何",
+                   "多少", "多久", "哪个", "要不要", "有什么", "什么", "能", "会", "该", "吗")
+MAX_ACTION_SEGMENT = 700  # 动作段落只取前 N 字，避免把后面的问答/周计划算进来
+
+
+def extract_actions(text: str) -> list:
+    """抽取「第 N 个动作：名称」式标题，返回 [{index, name, pos}]。"""
+    out = []
+    for m in ACTION_RE.finditer(text or ""):
+        idx = m.group(1) or m.group(3)
+        name = (m.group(2) or m.group(4) or "").strip()
+        if not name:
+            continue
+        out.append({"index": idx, "name": name, "pos": m.start()})
+    seen = set()
+    uniq = []
+    for a in out:
+        key = (a["index"], a["name"])
+        if key in seen:
+            continue
+        seen.add(key)
+        uniq.append(a)
+    return uniq
+
+
+def extract_doses(text: str, require_cue: bool = True) -> list:
+    """抽取剂量表达。
+
+    require_cue=True 时只保留出现在「组/轮/次/每/保持/练/做」语境中的剂量，
+    用于训练卡场景（避免把「10秒后手臂开始发抖」这类时间线当成剂量）。
+    """
+    out = []
+    text = text or ""
+    for kind, pat, _prio in DOSE_PATTERNS:
+        for m in re.finditer(pat, text):
+            raw = m.group(0).strip()
+            sents = [s for s in split_sentences(text) if raw in s]
+            sent = sents[0] if sents else ""
+            if require_cue and not any(any(c in s for c in DOSE_CUES) for s in sents):
+                continue
+            start = max(0, m.start() - 24)
+            end = min(len(text), m.end() + 16)
+            ctx = text[start:end].replace("\n", " ").strip()
+            out.append({"kind": kind, "raw": raw, "context": ctx, "sent": sent,
+                        "pos": m.start()})
+    # 去重 + 覆盖剔除（已选中的大表达式会吞掉其内部的小表达式）
+    out.sort(key=lambda d: (-DOSE_PRIORITY.get(d["kind"], 0), d["pos"]))
+    kept = []
+    for d in out:
+        if any(d["raw"] in k["raw"] for k in kept):
+            continue
+        kept.append(d)
+    return kept
+
+
+def extract_weekly_plan(text: str) -> list:
+    """抽取周计划：周一 / 周三 … 返回 [{day, content}]。"""
+    out = []
+    for m in WEEKDAY_RE.finditer(text or ""):
+        day = "周" + m.group(1)
+        content = m.group(3).strip()
+        if content:
+            out.append({"day": day, "content": content})
+    return out
+
+
+def extract_levels(text: str) -> list:
+    """抽取评估阈值（秒/分钟 + 比较词），返回 [{threshold, context}]。"""
+    out = []
+    seen = set()
+    # 阈值判定用更粗的句子（不按「；」断开），否则
+    # 「不到15秒；15到30秒；30到60秒」会被切成三句而丢掉后两个阈值
+    coarse = [s.strip() for s in re.split(r"(?<=[。！？!?])", text or "") if s.strip()]
+    for sent in coarse:
+        # 只有当这句本身带比较词（不到/超过/…）时，句中的区间才可能是「评估阈值」，
+        # 否则「做 4 组 20 到 30 秒」这类剂量区间会被误收
+        sent_has_cmp = any(w in sent for w in LEVEL_WORDS)
+        clauses = [x.strip() for x in re.split(r"[，,、；;]", sent) if x.strip()]
+        for ci, c in enumerate(clauses):
+            if not c or not re.search(r"\d+\s*(?:秒|分钟|次|个)", c):
+                continue
+            has_cmp = any(w in c for w in LEVEL_WORDS)
+            is_range = bool(re.search(r"\d+\s*(?:到|至)\s*\d+", c))
+            if not (has_cmp or (sent_has_cmp and is_range)):
+                continue
+            if c in seen:
+                continue
+            seen.add(c)
+            # 上下文取该阈值后面紧跟的建议，而不是整句（避免多行重复）
+            advice = "，".join(clauses[ci + 1:ci + 3])
+            out.append({"threshold": c, "context": advice or sent.strip()[:80]})
+    return out
+
+
+def extract_safety(text: str) -> list:
+    """抽取安全 / 风险提示句。"""
+    out = []
+    seen = set()
+    for sent in split_sentences(text or ""):
+        if any(w in sent for w in SAFETY_WORDS):
+            key = sent[:20]
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append(sent)
+    return out
+
+
+def extract_refs(text: str) -> list:
+    """抽取文献引用：作者+年份、期刊名、综述规模。"""
+    out = []
+    for sent in split_sentences(text or ""):
+        cites = CITE_RE.findall(sent)
+        journals = JOURNAL_RE.findall(sent)
+        trials = TRIAL_RE.findall(sent)
+        if not (cites or journals or trials):
+            continue
+        author = cites[0][0].strip() if cites else ""
+        year = cites[0][1] if cites else ""
+        journal = journals[0] if journals else ""
+        note = ""
+        if trials:
+            note = "涵盖 %s 项%s" % (trials[0][0], trials[0][1])
+        out.append({
+            "author": author,
+            "year": year,
+            "journal": journal,
+            "note": note,
+            "context": sent.strip(),
+        })
+    return out
+
+
+def extract_faq(text: str) -> list:
+    """抽取问答对：短问句 + 其后的回答句。"""
+    sents = split_sentences(text or "")
+    out = []
+    for i, s in enumerate(sents):
+        if not re.search(r"[?？]", s):
+            continue
+        q = s.strip()
+        if len(q) > 30 or "，" in q or "," in q:
+            continue
+        if not (q.startswith(QUESTION_STARTS) or any(w in q for w in QUESTION_STARTS)):
+            continue
+        answer_parts = []
+        cur = 0
+        for nxt in sents[i + 1:]:
+            if cur >= 200:
+                break
+            # 遇到下一个真问题就停（但答案太短时继续，允许「轻度的保持？当然。」这类反问）
+            if re.search(r"[?？]", nxt) and len(nxt) > 8 and cur >= 30:
+                break
+            answer_parts.append(nxt)
+            cur += len(nxt)
+        answer = "".join(answer_parts).strip()[:140]
+        out.append({"question": q, "answer": answer})
+    return out
+
+
+def pick_anchors(text: str, keywords, limit: int = 4) -> list:
+    """挑出含关键词的句子作为原文锚点（供模型写叙述时引用）。"""
+    if not keywords:
+        return []
+    out = []
+    for sent in split_sentences(text or ""):
+        if len(sent) > 120:
+            continue
+        if any(k in sent for k in keywords):
+            out.append(sent)
+            if len(out) >= limit:
+                break
+    return out
+
+
+def segment_by_actions(text: str, actions: list) -> list:
+    """按动作标题把正文切成段，返回 [{name, segment}]（段落长度封顶）。"""
+    if not actions:
+        return []
+    segs = []
+    for i, a in enumerate(actions):
+        start = a["pos"]
+        end = actions[i + 1]["pos"] if i + 1 < len(actions) else len(text)
+        segs.append({"name": a["name"], "segment": text[start:min(end, start + MAX_ACTION_SEGMENT)]})
+    return segs
+
+
+# --------------------------------------------------------------------------
+# 骨架构建
+# --------------------------------------------------------------------------
+
+def collect_text(data: dict) -> str:
+    """收集可用于判定与抽取的全部文本（标题 + 简介 + 标签 + 正文/转写）。"""
+    parts = []
+    for key in ("title", "full_name", "desc", "description", "content_markdown", "transcript"):
+        v = data.get(key)
+        if isinstance(v, str) and v.strip():
+            parts.append(v)
+    sub = data.get("subtitle") or {}
+    if isinstance(sub, dict):
+        v = sub.get("full_text")
+        if isinstance(v, str) and v.strip():
+            parts.append(v)
+    tags = data.get("tags") or []
+    if isinstance(tags, list):
+        parts.append(" ".join(str(t) for t in tags))
+    return "\n".join(parts)
+
+
+def build_skeleton(data: dict) -> dict:
+    """构建结构化骨架：题材判定 + 可判定字段 + 待写叙述位。"""
+    text = collect_text(data)
+    profile = detect_profile(text)
+    domain = profile.get("domain") or "generic"
+    fields = {
+        "actions": extract_actions(text),
+        "doses": extract_doses(text, require_cue=False),
+        "weekly_plan": extract_weekly_plan(text),
+        "levels": extract_levels(text),
+        "faq": extract_faq(text),
+        "safety": extract_safety(text),
+        "refs": extract_refs(text),
+    }
+    specs = SECTION_SPECS.get(domain, SECTION_SPECS["generic"])
+    hints = NARRATIVE_HINTS.get(domain, NARRATIVE_HINTS["generic"])
+    sections = []
+    for key, title, kind in specs:
+        sections.append({
+            "key": key,
+            "title": title,
+            "kind": kind,
+            "hint": hints.get(key, ""),
+        })
+    return {
+        "profile": profile,
+        "domain": domain,
+        "fields": fields,
+        "sections": sections,
+        "transcript": text,
+    }
+
+
+# --------------------------------------------------------------------------
+# 渲染
+# --------------------------------------------------------------------------
+
+def _md_table(headers, rows) -> str:
+    if not rows:
+        return ""
+    out = ["| " + " | ".join(headers) + " |",
+           "|" + "|".join([" --- "] * len(headers)) + "|"]
+    for r in rows:
+        cells = [str(c).replace("\n", " ").replace("|", "／") for c in r]
+        out.append("| " + " | ".join(cells) + " |")
+    return "\n".join(out)
+
+
+ERROR_PATTERNS = ("最常见的错误是", "常见的错误是", "常见错误是", "错误是",
+                "不要", "别让", "塌", "上浮", "失败", "容易受伤")
+PROGRESS_PATTERNS = ("太难", "太简单", "进阶", "降阶", "做不到", "入门版本", "入门版",
+                     "简单版本", "改成", "改为", "退阶", "先从", "起步")
+
+
+def _pick_by_priority(sents, patterns, skip_questions=True):
+    """按模式优先级（列表顺序即优先级）挑第一条匹配句。"""
+    for pat in patterns:
+        for s in sents:
+            if pat in s and (not skip_questions or not re.search(r"[?？]$", s)):
+                return s
+    return ""
+
+
+def _render_actions(skeleton) -> str:
+    text = skeleton.get("transcript", "")
+    actions = skeleton["fields"]["actions"]
+    segs = segment_by_actions(text, actions)
+    rows = []
+    for seg in segs:
+        sents = split_sentences(seg["segment"])
+        doses = extract_doses(seg["segment"], require_cue=True)
+        dose_txt = "；".join(d["raw"] for d in doses[:3]) or "（原文未给出明确剂量）"
+        key = next((s for s in sents
+                    if any(w in s for w in ("关键", "要点", "提示", "注意", "正确", "发力"))), "")
+        if not key and sents:
+            key = sents[0]
+        err = _pick_by_priority(sents, ERROR_PATTERNS)
+        if err == key:
+            err = ""
+        prog = _pick_by_priority(sents, PROGRESS_PATTERNS)
+        if not prog:
+            # 「太难？改成跪姿。」这类以问号结尾的难度提示也要收
+            prog = next((s for s in sents
+                         if re.search(r"[?？]$", s) and any(w in s for w in ("太难", "太简单"))), "")
+        extra = " / ".join(x for x in [err, prog] if x)[:110]
+        rows.append([seg["name"], dose_txt, key[:80], extra or "—"])
+    if not rows:
+        doses = skeleton["fields"]["doses"]
+        if not doses:
+            return ""
+        rows = [[d["kind"], d["raw"], d["context"][:80], "—"] for d in doses[:12]]
+    return _md_table(["动作 / 主题", "剂量 / 参数", "关键提示（原文摘录）", "常见错误 / 进阶降阶（原文摘录）"], rows)
+
+
+def _render_plan(skeleton) -> str:
+    plan = skeleton["fields"]["weekly_plan"]
+    if not plan:
+        return ""
+    return _md_table(["时间", "安排（原文摘录）"], [[p["day"], p["content"][:120]] for p in plan])
+
+
+def _render_levels(skeleton) -> str:
+    levels = skeleton["fields"]["levels"]
+    if not levels:
+        return ""
+    rows = [[lv["threshold"][:40], lv["context"][:70]] for lv in levels[:8]]
+    # 上下文只作定位用，截断到 70 字以免整段原文进文档
+    return _md_table(["阈值 / 标准（原文摘录）", "对应建议（原文摘录）"], rows)
+
+
+def _render_faq(skeleton) -> str:
+    faq = skeleton["fields"]["faq"]
+    if not faq:
+        return ""
+    out = []
+    for item in faq[:6]:
+        q = item["question"].strip()
+        a = item["answer"].strip()
+        out.append(f"**{q}**")
+        out.append("")
+        out.append(a if a else "（原文未给出直接回答）")
+        out.append("")
+    return "\n".join(out).strip()
+
+
+def _render_safety(skeleton) -> str:
+    items = skeleton["fields"]["safety"]
+    if not items:
+        return ""
+    return "\n".join(f"- {s[:120]}" for s in items[:8])
+
+
+def _render_refs(skeleton) -> str:
+    refs = skeleton["fields"]["refs"]
+    if not refs:
+        return ""
+    rows = []
+    for r in refs[:8]:
+        who = " ".join(x for x in [r["author"], r["year"]] if x) or "（原文未署名）"
+        where = r["journal"] or "—"
+        what = r["note"] or r["context"][:70]
+        rows.append([who, where, what])
+    return _md_table(["作者 / 年份", "出处", "结论摘要（原文摘录）"], rows)
+
+
+def _render_keypoints(skeleton) -> str:
+    doses = skeleton["fields"]["doses"]
+    if not doses:
+        return ""
+    rows = [[d["kind"], d["raw"], d["context"][:80]] for d in doses[:12]]
+    return _md_table(["类别", "参数", "原文上下文"], rows)
+
+
+def _render_findings(skeleton) -> str:
+    refs = skeleton["fields"]["refs"]
+    if not refs:
+        return ""
+    return "\n".join(f"- {r['context'][:120]}" for r in refs[:8])
+
+
+def _render_narrative(key, skeleton) -> str:
+    """叙述位：给出待写提示 + 原文锚点（模型据此撰写，最终不留锚点块）。"""
+    domain = skeleton.get("domain", "generic")
+    hint = NARRATIVE_HINTS.get(domain, NARRATIVE_HINTS["generic"]).get(key, "")
+    anchors = pick_anchors(
+        skeleton.get("transcript", ""),
+        ANCHOR_KEYWORDS.get(domain, {}).get(key, ()),
+        limit=4,
+    )
+    out = [f"<!-- TODO(结构化叙述): {hint or '用 2–4 句概括这一节'} -->"]
+    if anchors:
+        out.append("")
+        out.append("**原文锚点（写完此节后请删除本块）：**")
+        for a in anchors:
+            out.append(f"- {a}")
+    return "\n".join(out)
+
+
+def _rights_body(data: dict) -> str:
+    """出处与版权段落（固定模板，措辞随是否有官方字幕微调）。"""
+    url = data.get("url", "")
+    lines = []
+    if url:
+        lines.append(f"- **原始链接**：{url}")
+    lines.append("- **版权**：原作内容与演示画面的著作权归原作者与原频道所有；本文档仅为个人学习与私人参考。")
+    lines.append("- **搬运 / 译制**：若为译制或搬运版本而原版链接未经核实，须标注「未确认」，不得臆测链接。")
+    return "\n".join(lines)
+
+
+def build_sections(skeleton: dict) -> list:
+    """把骨架变成最终章节列表（每节 {title, body}）。"""
+    out = []
+    for sec in skeleton["sections"]:
+        kind = sec["kind"]
+        if kind == "narrative":
+            body = _render_narrative(sec["key"], skeleton)
+        elif kind == "actions":
+            body = _render_actions(skeleton)
+        elif kind == "plan":
+            body = _render_plan(skeleton)
+        elif kind == "levels":
+            body = _render_levels(skeleton)
+        elif kind == "faq":
+            body = _render_faq(skeleton)
+        elif kind == "safety":
+            body = _render_safety(skeleton)
+        elif kind == "refs":
+            body = _render_refs(skeleton)
+        elif kind in ("steps", "keypoints"):
+            body = _render_keypoints(skeleton)
+        elif kind == "findings":
+            body = _render_findings(skeleton)
+        else:
+            body = ""
+        out.append({"title": sec["title"], "body": body, "kind": kind})
+    return out
+
+
+def _is_asr(data: dict) -> bool:
+    sub = data.get("subtitle") or {}
+    if not isinstance(sub, dict):
+        return False
+    hay = " ".join(str(sub.get(k, "")) for k in ("lan", "note", "source"))
+    return "ASR" in hay.upper() or "语音识别" in hay or "语音轉寫" in hay
+
+
+def _header_lines(data: dict, skeleton: dict) -> list:
+    """头部引用块各行（单独组装，避免模板里的条件换行被吃掉）。"""
+    owner = data.get("owner") or {}
+    owner_name = owner.get("name", "") if isinstance(owner, dict) else ""
+    duration_sec = int(data.get("duration_sec", 0) or 0)
+    source = data.get("source", "")
+    lines = []
+    src_line = f"来源：{source}"
+    if owner_name:
+        src_line += f" · UP主：{owner_name}"
+    lines.append(src_line)
+    if data.get("url"):
+        lines.append(f"原始链接：{data['url']}")
+    if data.get("pubdate"):
+        lines.append(f"发布时间：{data['pubdate']}（北京时间）")
+    lines.append(f"视频时长：{duration_sec // 60}分{duration_sec % 60}秒")
+    profile = skeleton.get("profile", {})
+    if profile.get("label"):
+        kw = profile.get("keywords") or []
+        line = f"结构化题材：{profile['label']}"
+        if kw:
+            line += f"（关键词：{'、'.join(kw)}）"
+        lines.append(line)
+    sub = data.get("subtitle") or {}
+    if isinstance(sub, dict) and sub.get("available"):
+        lines.append(f"字幕来源：{sub.get('lan') or '官方字幕'}")
+    else:
+        lines.append("字幕来源：UP 主未提供官方字幕，本文档依据视频简介与音轨 AI 语音识别（ASR）转写整理")
+    return lines
+
+
+def render_structured_markdown(data: dict, skeleton: dict = None) -> str:
+    """渲染结构化 Markdown（草案：确定字段已填好，叙述位留 TODO 标记）。"""
+    skeleton = skeleton or build_skeleton(data)
+    sections = build_sections(skeleton)
+    for s in sections:
+        if s.get("kind") == "rights":
+            s["body"] = _rights_body(data)
+    import jinja2
+    env = jinja2.Environment(
+        loader=jinja2.FileSystemLoader(str(TEMPLATES_DIR)),
+        trim_blocks=True, lstrip_blocks=True, keep_trailing_newline=True,
+    )
+    tpl = env.get_template("structured.md.j2")
+    ctx = {
+        "title": data.get("title", "") or data.get("full_name", "") or "未命名",
+        "header_lines": _header_lines(data, skeleton),
+        "version": data.get("version", ""),
+        "is_asr": _is_asr(data),
+        "subtitle_available": bool((data.get("subtitle") or {}).get("available")),
+        "sections": sections,
+    }
+    return tpl.render(**ctx)
+
+
+def skeleton_to_json(skeleton: dict) -> str:
+    return json.dumps(skeleton, ensure_ascii=False, indent=2)
+
+
+def _main(argv=None) -> int:
+    import argparse
+    ap = argparse.ArgumentParser(description="结构化骨架工具：读 result.json，输出骨架或结构化 Markdown")
+    ap.add_argument("result", help="extract.py --output 产生的 result.json 路径")
+    ap.add_argument("--markdown", action="store_true", help="输出结构化 Markdown（默认输出骨架 JSON）")
+    args = ap.parse_args(argv)
+    data = json.loads(Path(args.result).read_text(encoding="utf-8"))
+    if args.markdown:
+        print(render_structured_markdown(data))
+    else:
+        print(skeleton_to_json(build_skeleton(data)))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(_main())

@@ -1,5 +1,23 @@
 # Changelog
 
+## [2.9.0] — 2026-12-12
+
+### Added
+- **精煉結構化模式 `--refined`**（取代「精簡 = 只裁剪 + 整塊轉寫」的預設行為）
+  - `url_extract/structured.py`：新增 `detect_profile()`（題材判定：運動 / 教學 / 科研）、`extract_actions()`、`extract_doses()`、`extract_weekly_plan()`、`extract_levels()`、`extract_faq()`、`extract_safety()`、`extract_refs()`、`pick_anchors()`、`build_skeleton()`、`render_structured_markdown()`。
+  - **C 案分工**：腳本抽**可判定字段**（劑量 / 動作標題 / 週計劃 / 評估閾值 / FAQ / 安全提示 / 文獻引用），模型只寫**敘述部分**（定位 / 結論 / 原理 / 原則 / 進展 / 局限），每節附「原文錨點」供引用。
+  - **章節骨架隨題材變化**：運動（關鍵動作與劑量 / 訓練法則 / 週計劃 / 自測與評估標準 / 安全提示 …）、教學（步驟要點 / 操作要領與常見錯誤 / 練習計劃 / 掌握程度評估 …）、科研（研究問題 / 關鍵發現 / 方法與數據 / 證據強度 / 局限與爭議 …）。
+  - `url_extract/templates/structured.md.j2`：結構化 Markdown 模板（頭部引用塊逐行組裝，聲明措辭按 ASR / 官方字幕 / 無字幕三分）。
+  - `extract.py` 新增 `--refined`；JSON 輸出新增 `structured` 欄位（domain / profile / sections / fields / transcript）與 `markdown_mode=refined`；`--local-out` 檔名加 `_精煉` 後綴。
+  - 工具入口：`python3 -m url_extract.structured result.json [--markdown]` 可單獨查看骨架。
+
+### Changed
+- **精簡類指令的預設實現**：由「純裁剪」改為「結構化」；舊 `--concise` 保留為兼容開關。
+- **題材未命中自動回退**：三類題材都不命中時回退精簡模式（保留正文避免丟信息），並在 `structured.fallback=true` 標記原因。
+- **硬性規則新增第 14、15、16 條**：結構化模式不豁免末尾聲明且措辭須與來源一致；最終文檔禁止出現整塊轉寫（測試斷言任意 150 字連續原文不得出現）；不留轉寫留檔檔案。
+- **版本號同步**：`url_extract/extract.py` 與 `pyproject.toml` 升至 `2.9.0`；README 版本徽章同步。
+- 測試數 256 → **280**（新增 `tests/test_structured.py`，24 個用例）。
+
 ## [2.8.0] — 2026-12-12
 
 ### Added

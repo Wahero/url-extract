@@ -68,7 +68,7 @@ import jinja2
 CST = timezone(timedelta(hours=8))
 
 # 版本号（单一来源，与 pyproject.toml 保持同步）
-__version__ = '2.8.0'
+__version__ = '2.9.0'
 
 # 通用 UA（所有请求都用）
 _UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
@@ -2122,7 +2122,9 @@ class LocalMarkdownSink:
             title = data.get("title", "") or data.get("full_name", "extract")
             safe = _sanitize_filename(title)
             # v2.7：精简版加后缀，避免与完整版同名互相覆盖
-            if data.get("concise"):
+            if data.get("refined"):
+                safe += "_refined" if data.get("lang") == "en" else "_精炼"
+            elif data.get("concise"):
                 safe += "_concise" if data.get("lang") == "en" else "_精简"
             path = os.path.join(self.out_dir, f"{safe}.md")
             if md_path and os.path.isfile(md_path):
@@ -2191,6 +2193,7 @@ def _build_context_for_source(data: dict) -> dict:
         'source': source,
         'lang': lang,
         'concise': bool(data.get('concise', False)),
+        'refined': bool(data.get('refined', False)),
         'title': title,
         'url': data.get('url', ''),
         'version': data.get('version', __version__),
@@ -2294,6 +2297,29 @@ def _build_markdown_content(data: dict, concise: bool = False) -> str:
     ctx = _build_context_for_source(data)
     if concise:
         ctx['concise'] = True
+    # v2.9.0：精煉結構化模式（--refined）——取代「精簡=只裁剪+整塊轉寫」的預設行為
+    if ctx.get('refined'):
+        _st = _load_structured()
+        if _st is not None:
+            _sk = _st.build_skeleton(data)
+            if _sk.get('domain') and _sk.get('domain') != 'generic':
+                data['structured'] = {
+                    'domain': _sk['domain'],
+                    'profile': _sk['profile'],
+                    'sections': _sk['sections'],
+                    'fields': _sk['fields'],
+                    'transcript': _sk.get('transcript', ''),
+                    'fallback': False,
+                }
+                return _st.render_structured_markdown(data, _sk)
+            # 題材不在三類之内 → 回退到精簡模式（避免丟失正文），並記錄原因
+            data['structured'] = {
+                'domain': 'generic',
+                'profile': _sk.get('profile', {}),
+                'fallback': True,
+                'fallback_reason': '題材未命中（運動 / 教學 / 科研），回退為精簡模式以保留正文',
+            }
+            ctx['concise'] = True
     return _render_template(ctx['source'], ctx)
 
 
@@ -2431,6 +2457,27 @@ def self_test() -> int:
     return 0
 
 
+def _load_structured():
+    """載入 structured 模組（v2.9.0 結構化輸出模式）。"""
+    try:
+        from . import structured as _mod
+        return _mod
+    except ImportError:
+        pass
+    try:
+        import importlib.util
+        _here = os.path.dirname(os.path.abspath(__file__))
+        _spec = importlib.util.spec_from_file_location(
+            '_url_extract_structured', os.path.join(_here, 'structured.py'))
+        if _spec is None or _spec.loader is None:
+            return None
+        _mod = importlib.util.module_from_spec(_spec)
+        _spec.loader.exec_module(_mod)
+        return _mod
+    except Exception:
+        return None
+
+
 def _load_card_builder():
     """載入 card_builder 模組（相容套件內匯入與直接以檔案路徑載入兩種情況）。"""
     try:
@@ -2470,6 +2517,7 @@ def main():
     parser.add_argument('--lang', choices=['zh', 'en'], default='zh', help='输出语言：zh=简体中文（默认）/ en=English（影响 Markdown 渲染与 IMA 上传文档）')
     parser.add_argument('--md', default='', help='额外输出一份 Markdown 文档到指定路径（内容受 --lang 影响）')
     parser.add_argument('--concise', action='store_true', help='精简模式：Markdown 只输出内容主体（字幕/正文/转写/README）+ 末尾「重要声明」，省略概览表、评论、参考资料等其余章节（同时作用于 --md / --local-out / --ima-raw）')
+    parser.add_argument('--refined', action='store_true', help='精炼结构化模式（v2.9.0）：取代「精简=只裁剪+整块转写」的预设行为。脚本抽可判定字段（剂量/动作/周计划/评估阈值/FAQ/安全提示/文献），模型写叙述部分；最终产物不含完整转写，也不产生转写留档文件（同时作用于 --md / --local-out / --ima-raw）')
     # 訓練卡（教學題材 + 有劑量 -> 可打印卡片）v2.8.0
     parser.add_argument('--card', nargs='?', const='ask', choices=['ask', 'auto', 'off'], default='off',
                         help='訓練卡功能：ask=判定為「教學題材+有劑量」時提示詢問使用者（預設行為）；auto=直接生成；off=關閉')
@@ -2518,7 +2566,35 @@ def main():
     data['version'] = __version__
     data['lang'] = args.lang
     data['concise'] = bool(args.concise)
-    data['markdown_mode'] = 'concise' if args.concise else 'full'
+    data['refined'] = bool(args.refined)
+    data['markdown_mode'] = 'refined' if args.refined else ('concise' if args.concise else 'full')
+
+    # ---- 結構化骨架（v2.9.0）：腳本先抽可判定字段，敘述部分交給模型 ----
+    if args.refined:
+        _st = _load_structured()
+        if _st is None:
+            print("[STRUCTURED] 警告: 無法載入 structured 模組，回退為精簡模式", file=sys.stderr)
+            data['refined'] = False
+            data['markdown_mode'] = 'concise'
+        else:
+            _sk = _st.build_skeleton(data)
+            data['structured'] = {
+                'domain': _sk['domain'],
+                'profile': _sk['profile'],
+                'sections': _sk['sections'],
+                'fields': _sk['fields'],
+                'transcript': _sk.get('transcript', ''),
+                'fallback': _sk['domain'] == 'generic',
+            }
+            if _sk['domain'] == 'generic':
+                print("[STRUCTURED] 題材未命中（運動 / 教學 / 科研），回退為精簡模式以保留正文", file=sys.stderr)
+            else:
+                _f = _sk['fields']
+                print(f"[STRUCTURED] 題材判定：{_sk['profile'].get('label', _sk['domain'])}"
+                      f"（confidence={_sk['profile'].get('confidence')}）"
+                      f"｜動作 {len(_f['actions'])} / 劑量 {len(_f['doses'])} / 週計劃 {len(_f['weekly_plan'])}"
+                      f" / 閾值 {len(_f['levels'])} / FAQ {len(_f['faq'])} / 安全 {len(_f['safety'])}"
+                      f" / 文獻 {len(_f['refs'])}", file=sys.stderr)
 
     # ---- 訓練卡判定（v2.8.0）----
     if args.card != 'off':

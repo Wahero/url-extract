@@ -218,7 +218,7 @@ def test_unknown_source_fallback_concise():
         "url": "https://example.com",
         "desc": "fallback 描述",
         "content_markdown": "fallback 正文",
-        "version": "2.8.0",
+        "version": "2.9.0",
     }
     full = extract._build_markdown_content(data)
     concise = extract._build_markdown_content(data, concise=True)
@@ -274,4 +274,4 @@ def test_build_markdown_content_signature_accepts_concise():
 
 
 def test_version_bumped():
-    assert extract.__version__ == '2.8.0'
+    assert extract.__version__ == '2.9.0'
