@@ -20,6 +20,7 @@ url-extract v2.7.0 配套模块。
 """
 import argparse
 import difflib
+import glob
 import json
 import os
 import re
@@ -377,15 +378,19 @@ def _merge_boxes(hits, pad: int = 3, iou_thr: float = 0.25):
 
 
 def _inpaint(bgr, boxes, radius: int = 5):
+    """按 (x0, y0, x1, y1) 像素框修补（与 --wm-rect 文档一致）。
+
+    注意：detect_watermark_boxes() 返回的是 (x, y, w, h)，调用方需先转换。
+    """
     import cv2
     import numpy as np
     if not boxes:
         return bgr, []
     h, w = bgr.shape[:2]
     mask = np.zeros((h, w), dtype=np.uint8)
-    for (x, y, bw, bh) in boxes:
-        x0, y0 = max(0, int(x)), max(0, int(y))
-        x1, y1 = min(w, int(x + bw)), min(h, int(y + bh))
+    for (x0, y0, x1, y1) in boxes:
+        x0, y0 = max(0, int(x0)), max(0, int(y0))
+        x1, y1 = min(w, int(x1)), min(h, int(y1))
         if x1 > x0 and y1 > y0:
             mask[y0:y1, x0:x1] = 255
     if not _have_cv2():
@@ -409,14 +414,18 @@ def remove_watermarks_batch(frames, keywords=(), sweep: bool = True, rects=(),
     corner_boxes = []
     if static_corner:
         for label, (cx, cy, cw, ch), iou in detect_static_corner_logos(frames):
-            corner_boxes.append([int(cx * w), int(cy * h), int(cw * w), int(ch * h)])
+            corner_boxes.append([int(cx * w), int(cy * h),
+                               int((cx + cw) * w), int((cy + ch) * h)])
             report['corner_logos'].append({'corner': label, 'iou': iou})
     clean_frames = []
     for idx, bgr in enumerate(frames):
         boxes = list(corner_boxes)
         hits = detect_watermark_boxes(bgr, keywords=keywords, sweep=sweep,
                                       template_path=template_path)
-        boxes += [tuple(h['box']) for h in hits]
+        # 检测结果给的是 (x, y, w, h)，统一转成 (x0, y0, x1, y1)
+        boxes += [(int(h['box'][0]), int(h['box'][1]),
+                   int(h['box'][0]) + int(h['box'][2]), int(h['box'][1]) + int(h['box'][3]))
+                  for h in hits]
         # rects 可以是 list（所有帧通用）或 dict {帧序号: [rect, ...]}（逐帧指定）
         if isinstance(rects, dict):
             per_frame = rects.get(idx, []) or []
@@ -785,6 +794,14 @@ def build_card(video_path: str, content: dict, out_dir: str, source_url: str = '
     """
     import cv2
     os.makedirs(out_dir, exist_ok=True)
+    img_dir = os.path.join(out_dir, 'card_img')
+    os.makedirs(img_dir, exist_ok=True)
+    # 清掉上次构建残留的 frame_*.jpg（否则会被当成新素材一起交付）
+    for stale in glob.glob(os.path.join(img_dir, 'frame_*.jpg')):
+        try:
+            os.remove(stale)
+        except OSError:
+            pass
     # 照片卡（图文笔记）：没有动作/剂量，直接走图片网格渲染
     if content.get('photos'):
         return _build_photo_card(content, out_dir, source_url=source_url,
