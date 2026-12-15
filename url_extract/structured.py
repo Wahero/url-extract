@@ -50,6 +50,22 @@ PROFILE_KEYWORDS = {
     ],
 }
 
+# 运动题材的强特征词：命中才算真在讲训练，避免「动作 / 保持 / 核心 / 组 / 秒」这类泛词
+# 把内容运营类内容误判成运动（2026-12-15 修复）
+SPORTS_STRONG = (
+    "俯卧撑", "深蹲", "硬拉", "弓步", "静蹲", "平板支撑", "引体向上", "卧推", "哑铃", "杠铃",
+    "壶铃", "波比跳", "L字支撑", "分腿蹲", "靠墙倒立", "等长", "拉伸", "热身", "柔韧",
+    "股四头", "腘绳", "臀中肌", "臀大肌", "腹直肌", "腹斜肌", "髋", "膝", "踝", "弹力带",
+    "组数", "每组", "呼气", "吸气", "憋气", "抗阻", "大腿", "小腿", "跟练", "徒手",
+)
+# 内容运营 / 创作类负向词：这类内容常出现「动作 / 保持 / 核心 / 训练」等词，
+# 但它不是训练教程，应归到教学（tutorial）而不是运动
+CONTENT_NEGATIVE = (
+    "涨粉", "粉丝", "账号", "运营", "文案", "口播", "选题", "素材", "爆款", "钩子",
+    "脚本", "剪辑", "变现", "副业", "博主", "短视频", "流量", "日更", "直播", "标题",
+    "拍摄", "人设", "起号", "对标", "创作者", "自媒体", "排版", "模板", "灵感",
+)
+
 PROFILE_LABELS = {
     "review": "评测 / 硬件",
     "sports": "运动 / 健身",
@@ -121,6 +137,44 @@ SECTION_SPECS = {
 }
 
 # 叙述位提示：按题材分开，避免串模板
+# 精简版章节骨架（--sections brief，默认）：只留最关键的 4–6 节
+# 需要 12 节完整结构时用 --sections full
+SECTION_SPECS_BRIEF = {
+    "review": [
+        ("positioning", "内容定位", "narrative"),
+        ("conclusion", "一句话结论", "narrative"),
+        ("keydata", "关键性能数据", "narrative"),
+        ("caveats", "注意事项与避坑", "narrative"),
+        ("rights", "原片出处与版权", "rights"),
+    ],
+    "sports": [
+        ("positioning", "视频定位", "narrative"),
+        ("conclusion", "一句话结论", "narrative"),
+        ("actions", "关键动作与剂量", "actions"),
+        ("safety", "安全提示", "safety"),
+        ("rights", "原片出处与版权", "rights"),
+    ],
+    "tutorial": [
+        ("positioning", "内容定位", "narrative"),
+        ("conclusion", "一句话结论", "narrative"),
+        ("steps", "步骤要点", "steps"),
+        ("safety", "注意事项", "safety"),
+        ("rights", "原出处与版权", "rights"),
+    ],
+    "research": [
+        ("positioning", "研究定位", "narrative"),
+        ("conclusion", "核心结论", "narrative"),
+        ("findings", "关键发现", "findings"),
+        ("rights", "原片出处与版权", "rights"),
+    ],
+    "generic": [
+        ("positioning", "内容定位", "narrative"),
+        ("conclusion", "一句话结论", "narrative"),
+        ("points", "内容要点", "narrative"),
+        ("rights", "原出处与版权", "rights"),
+    ],
+}
+
 NARRATIVE_HINTS = {
     "review": {
         "positioning": "用 2–3 句说明这次评测测的是什么产品、测哪几个维度（游戏 / 生产力 / AI 等）、结论倾向",
@@ -227,15 +281,29 @@ def detect_profile(text: str) -> dict:
     strong = sum(1 for kw in REVIEW_STRONG if kw in text)
     if strong:
         scores["review"] = scores.get("review", 0) + strong * 3
+    # 运动同样需要强特征，否则内容运营类教程会被「动作 / 核心 / 训练」带偏
+    sports_strong = sum(1 for kw in SPORTS_STRONG if kw in text)
+    if sports_strong:
+        scores["sports"] = scores.get("sports", 0) + sports_strong * 3
+    # 内容运营类负向词：判给教学题材，并压制运动分
+    negative = sum(1 for kw in CONTENT_NEGATIVE if kw in text)
+    if negative:
+        scores["tutorial"] = scores.get("tutorial", 0) + negative * 2
+        scores["sports"] = max(0, scores.get("sports", 0) - negative * 2)
     domain = max(scores, key=lambda k: scores[k])
     if scores[domain] < 3:
         return {"domain": None, "label": "", "confidence": 0.0,
                 "keywords": sorted({k for k, _ in hits[domain]}, key=len, reverse=True)[:8]}
     total = sum(scores.values()) or 1
+    confidence = scores[domain] / total
+    # 运动题材置信度不足且教学题材有分 → 改判教学（避免非运动内容套运动骨架）
+    if domain == "sports" and confidence < 0.45 and scores.get("tutorial", 0) > 0:
+        domain = "tutorial"
+        confidence = scores["tutorial"] / total
     return {
         "domain": domain,
         "label": PROFILE_LABELS[domain],
-        "confidence": round(scores[domain] / total, 3),
+        "confidence": round(confidence, 3),
         "keywords": sorted({k for k, _ in hits[domain]}, key=len, reverse=True)[:8],
     }
 
@@ -641,8 +709,12 @@ def collect_body_text(data: dict) -> str:
     return "\n".join(parts)
 
 
-def build_skeleton(data: dict) -> dict:
-    """构建结构化骨架：题材判定 + 可判定字段 + 待写叙述位。"""
+def build_skeleton(data: dict, brief: bool = False) -> dict:
+    """构建结构化骨架：题材判定 + 可判定字段 + 待写叙述位。
+
+    brief=True → 只给精简版章节（4–6 节），用于默认交付；
+    brief=False → 完整 12 节结构，需要细节时显式索取。
+    """
     text = collect_text(data)
     profile = detect_profile(text)
     domain = profile.get("domain") or "generic"
@@ -664,7 +736,7 @@ def build_skeleton(data: dict) -> dict:
         "safety": extract_safety(text),
         "refs": extract_refs(refs_text),
     }
-    specs = SECTION_SPECS.get(domain, SECTION_SPECS["generic"])
+    specs = (SECTION_SPECS_BRIEF if brief else SECTION_SPECS).get(domain, SECTION_SPECS["generic"])
     hints = NARRATIVE_HINTS.get(domain, NARRATIVE_HINTS["generic"])
     sections = []
     for key, title, kind in specs:
@@ -674,11 +746,17 @@ def build_skeleton(data: dict) -> dict:
             "kind": kind,
             "hint": hints.get(key, ""),
         })
+    # 网页来源（公众号文章等）不是视频，首节标题不要写「视频定位」
+    if str(data.get("source", "")) == "webpage":
+        for sec in sections:
+            if sec["title"] == "视频定位":
+                sec["title"] = "内容定位"
     return {
         "profile": profile,
         "domain": domain,
         "fields": fields,
         "sections": sections,
+        "brief": bool(brief),
         "transcript": text,
         "desc": data.get("desc", "") or "",
     }

@@ -1,5 +1,82 @@
 # Changelog
 
+## [2.15.0] — 2026-12-15
+
+### Added
+- **照片卡模式**（图文笔记专用）：`content['photos'] = [{'src','caption'}]` → 自动切换到 `templates/card_photo.html.j2`（大图网格 + 说明面板 + 声明页尾），`photos_per_row` 控制每行张数。
+- **`--embed-images`：把图片以 base64 内联进 HTML**（`card_builder.embed_local_images()`）
+  - 使用**原始字节**内联（不重新编码、不缩放）→ 画质与源文件逐字节一致；产物是单文件 HTML，可单独分发/打印。
+  - 修复了一个会静默丢图的坑：内嵌时必须把 `src="..."` 的收尾引号一并写回，否则 data URI 会吞掉后续属性，带 `=` 填充的 base64 图片会整张解码失败（表现为图片空白 + alt 文字外泄）。
+  - 照片卡的 alt 属性改用 `striptags`，避免 caption 里的 HTML 标签破坏属性解析。
+  - `_normalize_photo_sources()`：content 里可以用绝对路径或任意相对路径引用图片，构建时自动复制进 `<out>/card_img/` 并改写引用。
+- 新增 `tests/test_photo_card.py`（3 个用例）；全套 402 个测试通过。
+
+## [2.14.0] — 2026-12-15
+
+### Added
+- **微信公众号文章浏览器渲染路径**（`url_extract/wechat.py`）
+  - mp.weixin.qq.com 对 requests / defuddle 一律返回「环境异常」验证页；现在 `extract_webpage()` 先走 Playwright + Chromium 渲染（微信内置 UA、414×896 视口、等待 4s），用 `page.evaluate` 取 `#activity-name` / `#js_name` / `#publish_time` / `#js_content.innerText` / `img[data-src]`。
+  - 命中「环境异常」页视为失败，自动回退 defuddle；playwright 缺失时打印提示并回退。
+  - 产出带 `rendered: true`、`image_list`（内嵌配图直链，出训练卡可直接下载）、`site: 微信公众号 · 账号名`；网页模板头部标注「（浏览器渲染）」并列出配图链接；声明措辞改写为「依据浏览器渲染取得的微信公众号原文正文整理」。
+  - 关闭方式：`--no-browser` 或环境变量 `WECHAT_BROWSER=0`；`--self-test` 依赖检查新增 playwright / chromium，端点检查新增 wechat。
+  - 网页来源的题材骨架首节标题由「视频定位」改为「内容定位」。
+  - 新增 `tests/test_wechat_browser.py`（6 个用例）；全套 399 个测试通过。
+
+## [2.13.0] — 2026-12-15
+
+### Fixed
+- **题材判定不再把内容运营类教程误判成运动**
+  - 新增 `SPORTS_STRONG`（俯卧撑/深蹲/静蹲/股四头/腘绳/弹力带/每组/呼气/吸气…）强特征加权：命中才给运动题材加分。
+  - 新增 `CONTENT_NEGATIVE`（涨粉/粉丝/账号/运营/文案/口播/选题/素材/爆款/钩子/脚本/剪辑/变现/日更/排版/模板…）负向词：命中则判给教学题材并压制运动分。
+  - 运动置信度 <0.45 且教学有分时改判教学。
+  - 实测：40 天涨粉类口播由 `sports(0.4)` → `tutorial(0.96)`；静蹲/抗阻类仍为 `sports(0.98~1.0)`。
+
+### Added
+- **默认交付改为「精炼精简版」**（`--sections {brief,full}`，默认 `brief`）
+  - `structured.build_skeleton(data, brief=True)` 只给 4–6 节骨架（定位 / 一句话结论 / 关键动作与剂量 / 安全提示 / 出处与版权），对应「先交精简版，要细节再说完整版」。
+  - `--sections full` 保留完整 12 节结构；`result.json` 新增 `sections_mode` 字段。
+  - 新增 `tests/test_brief_default.py`（7 个用例）；全套 393 个测试通过。
+
+## [2.12.2] — 2026-12-15
+
+### Added
+- **部位覆盖检查支持「主体框」判定**（`limb_check.check_limb_coverage(..., subject_box=...)`）
+  - 原规则按画面绝对位置判断（下肢裁切底部 ≥90%、上肢裁切起点 ≤25%），遇到「顶部有大面积计时/肌群图、人物在画面中下部」的素材会误报。
+  - 新增 `subject_box`（归一化 [x, y, w, h]，主体在原帧的位置）：给了它就按**主体是否被完整框住**判定——覆盖主体高度 ≥90%、且裁切底边不低于主体脚部、裁切顶边不高于主体头肩。
+  - `audit_card_images()` 透传 `ex['subject_box']`，报告里一并回显。
+  - 新增 `tests/test_limb_check_extra.py`（6 个用例）；全套 387 个测试通过。
+
+### Changed
+- SKILL.md「截图取景与部位覆盖检查」补充 `subject_box` 用法说明。
+
+## [2.12.1] — 2026-12-15
+
+### Added
+- **训练卡截图的部位覆盖检查**（`url_extract/limb_check.py`）
+  - `classify_exercise_part(exercise)`：按动作名 / 目标关键词把动作粗分为 `lower`（下肢：髋膝踝足）/ `upper`（上肢：含头部、颈肩臂）/ `full`（全身），也可用 `ex['part']` 显式指定。
+  - `check_limb_coverage(part, crop, src_size)`：按部位校验取景——下肢动作裁切底部须到画面 ≥90%（脚/踝不被切）、上肢动作裁切起点须 ≤25%（头/肩不被切）、裁切高度均须 ≥30%。
+  - `audit_card_images(exercises)`：批量出具覆盖报告，写入 `build_card()` 返回值的 `watermark_report['limb_coverage']`，有问题时打印 `[CARD][覆盖检查]` 警告。
+  - content JSON 新增 `src_crop`（原帧归一化裁切坐标）字段用于校验。
+  - 新增 `tests/test_limb_check.py`（12 个用例）；全套 382 个测试通过。
+
+### Changed
+- SKILL.md 新增「截图取景与部位覆盖检查」小节与硬性规则第 21 条。
+
+## [2.12.0] — 2026-12-14
+
+### Added
+- **小红书免登录抽取新链路：SPA `__INITIAL_STATE__` + 平台字幕轨**
+  - 2026-12-14 实测发现：discovery 页面（分享链接带 `xsec_token`）虽只是 SPA 外壳，但 `__INITIAL_STATE__` 里仍带完整 `noteData`——标题、描述、作者、互动数、封面、发布/更新时间，以及 `video.media.stream` 的 h264/h265 `master_url` 与 `video.mediaV2.video.subtitles` 字幕轨 URL。
+  - 新增 `url_extract/xhs_state.py`（纯函数模块，可离线单测）：`parse_initial_state()` / `note_identity()` / `note_images()` / `note_interactions()` / `video_streams()` / `subtitle_tracks()` / `parse_srt()`。
+  - `extract_xiaohongshu()` 新增「路径 0」：优先走状态链路，命中后直接返回 `partial=False`，并回填 `title / desc / author / interact / cover_url / video_url / duration_sec / publish_ts_ms`。
+  - **字幕轨直取**：下载平台 `sns-subtitle-s2.xhscdn.com/*.srt` 并解析为全文 + 时间分段，`subtitle.source='platform-subtitle'`，**不经过 ASR**，省去 ffmpeg + whisper 依赖。
+  - 旧 oia deeplink 链路（已下线）保留为兜底：状态链路拿不到内容时才继续尝试。
+  - 模板 `templates/xiaohongshu.md.j2` 新增「抽取方式」分支与平台字幕专属表述；重要声明在平台字幕场景改写为「未使用 ASR，字幕由平台自动切分」，不再误称 ASR。
+  - 新增 `tests/test_xhs_state.py`（9 个用例，纯函数无网络）；全套 370 个测试通过。
+
+### Changed
+- 版本号 2.11.0 → 2.12.0（`url_extract/extract.py`、`pyproject.toml`、`tests/test_concise_mode.py` 断言同步）。
+
 ## [Unreleased] — 2026-12-12
 
 ### Fixed

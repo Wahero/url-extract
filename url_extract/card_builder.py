@@ -527,6 +527,72 @@ def extract_frames_at(video_path: str, timestamps):
 # ------------------------------------------------------------------
 # HTML / PDF 渲染
 # ------------------------------------------------------------------
+def render_photo_html(context: dict, template_dir: str = None, style: str = None) -> str:
+    """渲染照片卡（图文笔记用）：大图网格 + 说明 + 声明页尾。"""
+    import jinja2
+    if template_dir is None:
+        template_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'templates')
+    env = jinja2.Environment(loader=jinja2.FileSystemLoader(template_dir),
+                             trim_blocks=True, lstrip_blocks=True)
+    tpl = env.get_template('card_photo.html.j2')
+    ctx = dict(context)
+    chosen = normalize_card_style(style or ctx.get('card_style', CARD_STYLE_DEFAULT))
+    lang = str(ctx.get('card_lang') or ctx.get('lang') or 'zh').lower()
+    card_lang = 'en' if lang.startswith('en') else 'zh'
+    ctx['card_style'] = chosen
+    ctx['card_style_label'] = CARD_STYLE_LABELS.get(chosen, '')
+    ctx['card_lang'] = card_lang
+    ctx.setdefault('personal_use_notice', PERSONAL_USE_NOTICE_EN if card_lang == 'en' else PERSONAL_USE_NOTICE)
+    ctx.setdefault('copyright_notice', COPYRIGHT_NOTICE_EN if card_lang == 'en' else COPYRIGHT_NOTICE)
+    ctx.setdefault('card_disclaimer', CARD_DISCLAIMER_EN if card_lang == 'en' else CARD_DISCLAIMER)
+    ctx.setdefault('version', CARD_VERSION)
+    ctx.setdefault('badges', [])
+    ctx.setdefault('photos', [])
+    ctx.setdefault('tips', [])
+    ctx.setdefault('source_lines', [])
+    return tpl.render(**ctx)
+
+
+_IMAGE_MIME = {
+    'jpg': 'image/jpeg', 'jpeg': 'image/jpeg', 'png': 'image/png',
+    'gif': 'image/gif', 'webp': 'image/webp', 'svg': 'image/svg+xml',
+}
+
+
+def embed_local_images(src_html_path: str, out_html_path: str = None) -> str:
+    """把 HTML 里引用的本地图片内联成 base64 data URI。
+
+    使用**原始字节**（不重新编码、不缩放）→ 画质与源文件完全一致；
+    产物是单文件 HTML，可单独分发/打印。
+    返回写入的 HTML 路径。
+    """
+    import base64
+    with open(src_html_path, 'r', encoding='utf-8') as f:
+        html = f.read()
+    base = os.path.dirname(os.path.abspath(src_html_path))
+
+    def _repl(m):
+        prefix, rel, quote = m.group(1), m.group(2), m.group(3)
+        if rel.startswith('data:'):
+            return m.group(0)
+        path = os.path.join(base, rel)
+        if not os.path.isfile(path):
+            return m.group(0)
+        ext = os.path.splitext(path)[1].lower().lstrip('.')
+        mime = _IMAGE_MIME.get(ext, 'application/octet-stream')
+        with open(path, 'rb') as fh:
+            b64 = base64.b64encode(fh.read()).decode('ascii')
+        # 必须把收尾引号一起写回，否则 data URI 会吞掉后续属性
+        return '%sdata:%s;base64,%s%s' % (prefix, mime, b64, quote)
+
+    pattern = r'(src=")([^":]+?\.(?:jpg|jpeg|png|gif|webp|svg))(")'
+    out = re.sub(pattern, _repl, html, flags=re.IGNORECASE)
+    dst = out_html_path or src_html_path
+    with open(dst, 'w', encoding='utf-8') as f:
+        f.write(out)
+    return dst
+
+
 def render_card_html(context: dict, template_dir: str = None, style: str = None) -> str:
     import jinja2
     if template_dir is None:
@@ -611,11 +677,100 @@ def render_pdf(html_path: str, pdf_path: str,
 # ------------------------------------------------------------------
 # 构建训练卡
 # ------------------------------------------------------------------
+def _normalize_photo_sources(photos, out_dir: str) -> list:
+    """把图片路径归一到 <out_dir>/card_img/ 下，返回处理后的 photos。
+
+    - 已经是 <out_dir> 内的相对路径 → 原样保留
+    - 绝对路径或相对当前工作目录的路径 → 复制进 card_img/ 并改写 src
+    - 远程 URL（http/https/data:）→ 原样保留
+    """
+    import shutil
+    out = []
+    img_dir = os.path.join(out_dir, 'card_img')
+    for ph in photos or []:
+        if not isinstance(ph, dict):
+            continue
+        item = dict(ph)
+        src = str(item.get('src', '') or '')
+        if src and not src.startswith(('http://', 'https://', 'data:')):
+            if os.path.isfile(os.path.join(out_dir, src)):
+                pass  # 已就位
+            else:
+                cand = os.path.abspath(src)
+                if os.path.isfile(cand):
+                    os.makedirs(img_dir, exist_ok=True)
+                    dst = os.path.join(img_dir, os.path.basename(cand))
+                    if os.path.abspath(cand) != os.path.abspath(dst):
+                        shutil.copyfile(cand, dst)
+                    item['src'] = 'card_img/' + os.path.basename(cand)
+        out.append(item)
+    return out
+
+
+def _build_photo_card(content: dict, out_dir: str, source_url: str = '',
+                       card_style: str = CARD_STYLE_DEFAULT, lang: str = 'zh',
+                       embed_images: bool = False) -> dict:
+    """构建照片卡（图文笔记）：图片原样入卡，可选把图片内联进 HTML。
+
+    content['photos'] = [{'src': 'card_img/photo_01.jpg', 'caption': '...'}]
+    """
+    os.makedirs(out_dir, exist_ok=True)
+    style = normalize_card_style(card_style)
+    card_lang = 'en' if str(lang or 'zh').lower().startswith('en') else 'zh'
+    ctx = {
+        'title': content.get('title', '图片卡'),
+        'title_accent': content.get('title_accent', ''),
+        'subtitle': content.get('subtitle', ''),
+        'eyebrow': content.get('eyebrow', 'PHOTO CARD / 图片卡'),
+        'badges': content.get('badges', []),
+        'hero_quote': content.get('hero_quote', ''),
+        'hero_note': content.get('hero_note', ''),
+        'hero_stat': content.get('hero_stat', ''),
+        'hero_stat_label': content.get('hero_stat_label', ''),
+        'photos': _normalize_photo_sources(content.get('photos', []), out_dir),
+        'photos_per_row': int(content.get('photos_per_row', 4) or 4),
+        'photo_note': content.get('photo_note', ''),
+        'personal_use_notice': content.get('personal_use_notice') or (
+            PERSONAL_USE_NOTICE_EN if card_lang == 'en' else PERSONAL_USE_NOTICE),
+        'tips': content.get('tips', []),
+        'tips_title': content.get('tips_title', '说明'),
+        'warn': content.get('warn', ''),
+        'source_lines': content.get('source_lines', []),
+        'card_disclaimer': content.get('card_disclaimer') or (
+            CARD_DISCLAIMER_EN if card_lang == 'en' else CARD_DISCLAIMER
+        ),
+        'copyright_notice': COPYRIGHT_NOTICE_EN if card_lang == 'en' else COPYRIGHT_NOTICE,
+        'card_style': style,
+        'card_lang': card_lang,
+    }
+    html = render_photo_html(ctx, style=style)
+    html_path = os.path.join(out_dir, 'card.html')
+    with open(html_path, 'w', encoding='utf-8') as f:
+        f.write(html)
+    if embed_images:
+        html_path = embed_local_images(
+            html_path, os.path.join(out_dir, 'card_embedded.html'))
+    pdf_path = os.path.join(out_dir, content.get('pdf_name', '图片卡.pdf'))
+    scale = render_pdf(html_path, pdf_path)
+    return {
+        'pdf': pdf_path,
+        'html': html_path,
+        'embedded': bool(embed_images),
+        'pdf_scale': scale,
+        'card_style': style,
+        'card_style_label': CARD_STYLE_LABELS.get(style, ''),
+        'card_lang': card_lang,
+        'photos': len(content.get('photos', [])),
+        'personal_use_notice': ctx['personal_use_notice'],
+    }
+
+
 def build_card(video_path: str, content: dict, out_dir: str, source_url: str = '',
                keywords=(), wm_rects=(), template_path: str = '',
                remove_wm: bool = True, subtitle_ratio: float = 0.84,
                hero_frame=None, max_frames: int = 1200,
-               card_style: str = CARD_STYLE_DEFAULT, lang: str = 'zh'):
+               card_style: str = CARD_STYLE_DEFAULT, lang: str = 'zh',
+               embed_images: bool = False):
     """
     构建训练卡：抽帧 → 去水印 → HTML → A4 单页 PDF。
 
@@ -630,6 +785,11 @@ def build_card(video_path: str, content: dict, out_dir: str, source_url: str = '
     """
     import cv2
     os.makedirs(out_dir, exist_ok=True)
+    # 照片卡（图文笔记）：没有动作/剂量，直接走图片网格渲染
+    if content.get('photos'):
+        return _build_photo_card(content, out_dir, source_url=source_url,
+                                 card_style=card_style, lang=lang,
+                                 embed_images=embed_images)
     img_dir = os.path.join(out_dir, 'card_img')
     os.makedirs(img_dir, exist_ok=True)
     style = normalize_card_style(card_style)
@@ -661,7 +821,7 @@ def build_card(video_path: str, content: dict, out_dir: str, source_url: str = '
         cropped, _ = crop_subtitle_band(img, subtitle_ratio)
         clean_list.append(cropped)
 
-    report = {'removed': 0, 'corner_logos': [], 'per_frame': []}
+    report = {'removed': 0, 'corner_logos': [], 'per_frame': [], 'limb_coverage': []}
     if remove_wm and clean_list:
         cleaned, report = remove_watermarks_batch(list(clean_list), keywords=keywords,
                                                    sweep=True, rects=wm_rects,
@@ -669,6 +829,19 @@ def build_card(video_path: str, content: dict, out_dir: str, source_url: str = '
         clean_list = list(cleaned)
     else:
         report = {'removed': 0, 'corner_logos': [], 'per_frame': [], 'skipped': True}
+
+    # 肢体部位覆盖检查：截图必须完整展示动作涉及的主要部位
+    try:
+        from .limb_check import audit_card_images
+        coverage = audit_card_images(exercises)
+    except Exception:
+        coverage = []
+    report['limb_coverage'] = coverage
+    for item in coverage:
+        if item.get('issues'):
+            print('[CARD][覆盖检查] #%s %s（%s）：%s' % (
+                item.get('index'), item.get('name'), item.get('part'),
+                '；'.join(item.get('issues') or [])), file=sys.stderr)
 
     ts_list = sorted(frames_by_ts.keys())
     path_by_ts = {}
@@ -698,11 +871,16 @@ def build_card(video_path: str, content: dict, out_dir: str, source_url: str = '
         if f is not None:
             key = round(float(f), 3)
             e['image'] = 'card_img/' + ex_path_by_ts.get(key, '')
+        elif not e.get('image'):
+            e['image'] = ''
         ctx_ex.append(e)
 
     hero_name = ''
     if hero_ts is not None and round(hero_ts, 3) in path_by_ts:
         hero_name = 'card_img/' + path_by_ts[round(hero_ts, 3)]
+    elif content.get('hero_image'):
+        # 图文来源（微信公众号等）无视频：直接用 content 里给的图片路径（相对 card.html）
+        hero_name = content['hero_image']
 
     ctx = {
         'title': content.get('title', '训练卡'),
@@ -757,7 +935,7 @@ def build_card(video_path: str, content: dict, out_dir: str, source_url: str = '
 # ------------------------------------------------------------------
 def main():
     ap = argparse.ArgumentParser(description='训练卡构建器（教学题材精华 → 可打印训练卡）')
-    ap.add_argument('--video', required=True, help='本地视频文件（抽帧用）')
+    ap.add_argument('--video', default='', help='本地视频文件（抽帧用）；图文来源可省略，改由 --content 的 image / hero_image 指定图片')
     ap.add_argument('--content', required=True, help='卡片内容 JSON（动作/剂量/要点）')
     ap.add_argument('--out', required=True, help='输出目录')
     ap.add_argument('--source-url', default='', help='原始链接（写入页尾出处）')
@@ -771,6 +949,8 @@ def main():
                     help='卡片版式：A=杂志编辑 / B=教练板（默认）/ C=训练手帐 / D=瑞士极简')
     ap.add_argument('--lang', choices=['zh', 'en'], default='zh', help='卡片语言：zh=中文（默认）/ en=English')
     ap.add_argument('--detect-only', action='store_true', help='只做题材检测，不生成卡片')
+    ap.add_argument('--embed-images', action='store_true',
+                    help='把图片以 base64 内联进 HTML（原始字节，不重编码 → 画质不变；产出单文件 HTML）')
     args = ap.parse_args()
 
     with open(args.content, encoding='utf-8') as f:
@@ -809,14 +989,18 @@ def main():
     if args.source_url:
         content.setdefault('source_lines', []).append('原始链接：' + args.source_url)
 
+    if not args.video and not content.get('photos'):
+        print('[CARD] 需要 --video（训练卡）或 --content 里的 photos（照片卡）', file=sys.stderr)
+        sys.exit(2)
+
     res = build_card(args.video, content, args.out, source_url=args.source_url,
                      keywords=keywords, wm_rects=rects, template_path=args.wm_template,
                      remove_wm=not args.no_watermark, subtitle_ratio=args.subtitle_ratio,
                      hero_frame=args.hero_frame or None, card_style=args.card_style,
-                     lang=args.lang)
+                     lang=args.lang, embed_images=args.embed_images)
     print(json.dumps({k: v for k, v in res.items() if k != 'watermark_report'},
                      ensure_ascii=False, indent=2))
-    print('watermark_report:', json.dumps(res['watermark_report'], ensure_ascii=False)[:600])
+    print('watermark_report:', json.dumps(res.get('watermark_report', {}), ensure_ascii=False)[:600])
 
 
 if __name__ == '__main__':

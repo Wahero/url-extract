@@ -5,6 +5,8 @@
 {% endif %}{% if kind and kind != 'unknown' %}> 类型：{{ kind }}
 {% endif %}{% if duration_sec %}> 时长：约 {{ duration_sec // 60 }} 分 {{ duration_sec % 60 }} 秒
 {% endif %}{% if pipeline_status == 'success' %}> 抽取方式：尽力尝试 CDN → ASR 链路
+{% elif pipeline_status == 'state-subtitle' %}> 抽取方式：免登录 SPA 状态 + 平台字幕轨（未使用 ASR）
+{% elif pipeline_status == 'state' %}> 抽取方式：免登录 SPA 状态（图文笔记）
 {% endif %}
 
 {% if cover %}{% if cover.startswith('http') %}![封面]({{ cover }}){% else %}*封面已保存到本地：`{{ cover }}`*{% endif %}
@@ -14,10 +16,17 @@
 
 {% if transcript %}
 
+{% if subtitle and subtitle.source == 'platform-subtitle' %}
+## ✅ 平台中文字幕（{{ subtitle.lan }}）
+
+> 本次抽取通过小红书页面内的平台字幕轨取得文本，**未使用 ASR**。
+> 字幕由平台自动切分，个别断句与用字可能与口播原意有出入，重要信息请对照原视频核实。
+{% else %}
 ## ✅ 视频转写（{% if asr_backend == 'whisper' %}Whisper{% elif asr_backend == 'google-cloud-speech' %}Google Speech{% elif asr_backend %}{{ asr_backend }}{% else %}Apple Speech{% endif %} zh-CN）
 
 > 本次抽取通过可用的视频媒体链路 → ffmpeg 抽音 → {{ asr_backend or '配置的 ASR backend' }} 转写。平台链路可能变化，转写结果也可能有错漏。
 > 转写由 ASR 自动生成，难免有错漏（尤其医学/法律等专业术语），请以原视频及专业人士面诊为准。
+{% endif %}
 
 ### 完整转写文本
 
@@ -69,8 +78,9 @@
 > ⚠️ **重要声明**
 >
 > 本文档由 url-extract v{{ version }}（学术测试版）生成。
-> {% if transcript %}本次抽取采用 CDN→ASR 链路，转写为 Apple Speech 自动生成，难免有错漏，**医学/法律等专业内容请以原视频及专业人士面诊为准**。
-> {% else %}本次未能取得笔记正文或转写；请对照原笔记，或补充公开来源并明确标注其来源。
+> {% if transcript %}{% if subtitle and subtitle.source == 'platform-subtitle' %}本次抽取使用小红书平台字幕轨（未使用 ASR），字幕由平台自动切分，难免有断句或用字偏差；**专业内容请以原视频原文为准**。
+> {% else %}本次抽取采用 CDN→ASR 链路，转写为 Apple Speech 自动生成，难免有错漏，**医学/法律等专业内容请以原视频及专业人士面诊为准**。
+> {% endif %}{% else %}本次未能取得笔记正文或转写；请对照原笔记，或补充公开来源并明确标注其来源。
 > 实际内容请通过上述方法补充。{% endif %}
 >
 > 本工具请勿用于生产环境。

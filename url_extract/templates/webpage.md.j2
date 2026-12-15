@@ -1,6 +1,6 @@
 # {{ title }}
 
-> 来源：网页 · 链接：{{ url }}
+> 来源：网页{{ '（浏览器渲染）' if rendered else '' }} · 链接：{{ url }}
 {% if author %}> 作者：{{ author }}
 {% endif %}{% if published %}> 发布日期：{{ published }}
 {% endif %}{% if domain %}> 域名：{{ domain }}
@@ -40,6 +40,13 @@
 ## 三、参考资料
 
 - 原始链接：{{ url }}
+{% if image_list %}
+{% if rendered %}
+- 内嵌配图（浏览器渲染取得，共 {{ image_list | length }} 张）：
+{% for im in image_list[:20] %}- <{{ im.src }}>
+{% endfor %}
+{% endif %}
+{% endif %}
 
 {% endif %}
 ---

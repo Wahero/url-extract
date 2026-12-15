@@ -16,7 +16,7 @@ allowed-tools: Read, Write, Bash, WebSearch
 
 | 调用形式 | 行为 |
 |---|---|
-| `/url-extract 精华，<URL>` | **精炼结构化模式（v2.10 默认）**：脚本抽字段，Agent 补写叙述；不含完整转写。直接 CLI 的 `--md` 是待补写草稿，不是最终成品 |
+| `/url-extract 精华，<URL>` | **精炼结构化·精简版（v2.13 默认）**：脚本抽字段 + 给 4–6 节骨架，Agent 补写叙述；不含完整转写。直接 CLI 的 `--md` 是待补写草稿，不是最终成品 |
 | `/url-extract 精华，完整，<URL>` | **完整模式**：结构化精华文档（概览 + 内容 + 评论 + 参考资料 + 重要声明），即 v2.9 之前的默认行为 |
 | `/url-extract 精华，精简，<URL>` | **旧版纯裁剪**（兼容开关）：只保留内容主体 + 末尾「重要声明」，省略概览表 / 评论 / 参考资料等其余章节 |
 | `/url-extract 精华，精简，<URL>` ＋ 上传 IMA | 上传**精简版**到 IMA「RAW」知识库 |
@@ -76,7 +76,7 @@ python3 extract.py "https://b23.tv/xxx" --sessdata "你的SESSDATA" --wbi-sign o
 | **抖音视频** | `douyin.com/video/` / `v.douyin.com` / `iesdouyin.com` | 长链直接解析 video_id（无签名拿不到内容，强提示 WebSearch 补充） |
 | **GitHub 仓库** | `github.com` | gh CLI → REST API → defuddle 三级降级 |
 | **腾讯微视** | `weishi.qq.com` / 微信插件链接 | 微信 UA 模拟 + WebSearch 补充 |
-| **一般网页** | 以上都不是 | defuddle CLI 一步提取（无 defuddle 时降级到 requests meta 提取） |
+| **一般网页** | 以上都不是 | defuddle CLI 一步提取（无 defuddle 时降级到 requests meta 提取）；**微信公众号文章改走浏览器渲染**（见下文） |
 
 ## 工作流程
 
@@ -128,54 +128,50 @@ python3 extract.py "<链接>" --output /tmp/extract_result.json
 - 字幕：自动下载 zh-Hans > zh-Hant > en 的 vtt 字幕，含轻量 WebVTT parser
 - 输出：`templates/youtube.md.j2`（类似 B 站结构）
 
-#### 小红书笔记（视频 CDN→ASR：尽力尝试，不能保证可用）
+#### 小红书笔记（v2.12 起：SPA 状态 + 平台字幕轨，免登录，无需 ASR）
 
-旧版实测（2026-09）记录了两种可能的短链解析路径：
-- **iOS App 路径**：尝试解析 `oia.xiaohongshu.com/oia?deeplink=...` 中的媒体信息
-- **Web 路径**：尝试从 SPA 页面状态中解析视频 CDN URL
-
-这些路径的**当前可用性尚未被本次核实**，不应把旧实测当成平台现行保证。
-
-**当前代码会尝试以下链路；平台接口或短链行为变化时可能失败，不能将「免登录完整转写」当成保证**：
+**2026-12-14 实测打通了免登录链路。** 关键发现：discovery 页面（分享链接带 `xsec_token`）虽然只是 SPA 外壳，但 `__INITIAL_STATE__` 里仍带完整 `noteData`：
 
 ```
-xhslink.cn 短链
-  ↓ curl 重定向 (User-Agent: iPhone Safari)
-oia.xiaohongshu.com/oia?deeplink=...
+xhslink.com/o/xxx 短链
+  ↓ curl 重定向 (User-Agent: iPhone Safari) → discovery/item/<id>?xsec_token=...
+GET discovery 页面
+  ↓ xhs_state.parse_initial_state() 解析 __INITIAL_STATE__
+noteData.data.noteData
+  ├─ title / desc / user / interactInfo / imageList / time
+  ├─ video.media.stream.h264[0].master_url  (视频 CDN 直链)
+  └─ video.mediaV2.video.subtitles.zh-CN[0].url  (平台字幕轨 .srt)
+  ↓ 下载 .srt → xhs_state.parse_srt() → 全文 + 时间分段
+成功：partial=False，字幕轨直取（不经过 ASR）
+```
+
+纯函数模块 `url_extract/xhs_state.py`：`parse_initial_state()` / `note_identity()` / `note_images()` / `note_interactions()` / `video_streams()` / `subtitle_tracks()` / `parse_srt()`（均可离线单测）。
+
+**字段**（状态链路成功时返回）：
+- `title` / `desc` / `author` / `author_uid` / `interact`（赞/藏/评/享）/ `publish_ts_ms` / `update_ts_ms`
+- `cover_url` / `video_url` / `h264_url` / `h265_url` / `duration_sec`
+- `transcript` + `transcript_segments`（`timestamp` + `substring`）+ `subtitle.source='platform-subtitle'`
+- `partial=False`
+
+**模板**：`templates/xiaohongshu.md.j2`（平台字幕场景标题为「平台中文字幕」，声明写明「未使用 ASR」，不误称 ASR 转写）
+
+**兜底链路**（状态链路拿不到内容时，仍按旧路径尝试）：
+```
+oia.xiaohongshu.com/oia?deeplink=...   ← 官方已下线，实测不再注入 h5VideoPreloadInfo
   ↓ _parse_xhs_deeplink() 抽 h264 master_url + 封面
 下载 .mp4 (h264 优先，h265 兜底，限 100MB)
   ↓ ffmpeg 抽 wav (16kHz 单声道)
-apple-speech transcribe --language zh-CN
-  ↓ STT 转写
-成功时返回转写文本 + 时间分段 + 封面 + 元数据；失败时标记 partial 与失败阶段
+apple-speech / whisper / google-cloud-speech transcribe --language zh-CN
 ```
 
-**模板**：`templates/xiaohongshu.md.j2`（v2.6 升级：转写时显示完整文本 + 时间分段表格）
-
-**字段**（成功路径返回）：
-- `transcript`：完整转写文本
-- `transcript_segments`：时间分段列表（每段含 `timestamp` + `substring`）
-- `cover`：本地封面文件路径
-- `video_url`：CDN 视频 URL
-- `author_uid`：作者 UID
-- `partial=False`：成功时不标记部分抽取
-
-**降级**（CDN→ASR 链路失败时自动走）：
-- `partial=True` + `pipeline_status='failed'` + `pipeline_stage`（失败阶段）
-- 保留 v2.5 行为：只返回 item_id + 强 note 提示用户用 WebSearch 补充
-
 **控制开关**（env var）：
-- `XHS_VIDEO_CDN=0`：关闭视频 CDN 链路（默认开启）
-- `XHS_ASR_ON_DEVICE=1`：强制 on-device STT（默认 server-side，速度慢但质量高；on-device 实测 90s 视频只返回最后 30s）
-
-**外部依赖**（任意一个缺失时降级到 partial=True）：
-- `ffmpeg`：抽 wav
-- `apple-speech`：转写（macOS 14+ / iOS 17+ 自带）
+- `XHS_VIDEO_CDN=0`：关闭旧 CDN→ASR 链路（默认开启；状态链路不受影响）
+- `XHS_ASR_BACKEND`：`auto` / `apple-speech` / `whisper` / `google-cloud-speech`
+- `XHS_ASR_ON_DEVICE=1`：强制 on-device STT（默认 server-side）
 
 **限制**：
-- 仅视频笔记（`kind=='video'`）；图文笔记无 CDN 链接，走 partial 降级
-- 视频下载上限 100MB
-- ASR 转写超时 150s
+- 依赖 discovery 链接里的 `xsec_token`（短链重定向会带）；页面结构或 token 机制变化时可能失效，届时回退旧链路 + WebSearch 补充
+- 字幕轨是平台自动切分，个别断句/用字与口播原意可能有偏差，需与画面核对
 
 #### 抖音视频（降级方案）
 - 现实：需要 App 内置 UA + X-Sign 签名才能拿到内容
@@ -195,6 +191,28 @@ apple-speech transcribe --language zh-CN
 #### 一般网页
 - defuddle 已一步提取完整正文（`content_markdown` 字段）
 - 无需额外补充
+
+#### 微信公众号文章（mp.weixin.qq.com，v2.14.0 起走浏览器渲染）
+
+**直连 requests / defuddle 一律拿到「环境异常，完成验证后即可继续访问」的验证页，正文为空。**
+脚本现在自动改走浏览器渲染：
+
+```
+mp.weixin.qq.com/s/xxx
+  ↓ Playwright + Chromium（微信内置 UA，414×896 视口）
+  ↓ 等待 4s 让前端渲染完
+  ↓ page.evaluate 取 #activity-name / #js_name / #publish_time / #js_content.innerText / img[data-src]
+  → title / author / publish_time / content_markdown / image_list
+  → 命中「环境异常」页则判为失败，回退 defuddle
+```
+
+- 模块：`url_extract/wechat.py`（`is_wechat_url` / `parse_wechat_html` / `render_wechat`）
+- 产出的 `result.json` 带 `rendered: true`、`image_list`（内嵌配图直链，出卡时直接下载）、`site: 微信公众号 · 账号名`
+- 网页模板头部标注「（浏览器渲染）」，参考资料里列出内嵌配图链接
+- 声明措辞同步改写为「依据浏览器渲染取得的微信公众号原文正文整理」
+- 关闭方式：`--no-browser` 参数，或环境变量 `WECHAT_BROWSER=0`
+- 依赖：`playwright` + Chromium；缺失时打印提示并回退 defuddle（会拿到验证页，等同于没抽到）
+- `--self-test` 的依赖检查新增 `playwright` / `chromium` 两项，端点检查新增 `wechat`
 
 ### 步骤 2.5：训练卡（Teaching Card）— 教学题材专用
 
@@ -239,6 +257,28 @@ python3 -m url_extract.card_builder --video /path/to/video.mp4 --content card_co
     --hero-frame 12 --card-style B
 # 产出：train_card/训练卡.pdf（A4 单页）+ card.html + card_img/*.jpg
 ```
+
+**照片卡（图文笔记专用，v2.15.0）**
+
+图文笔记（无视频、无剂量）走照片卡：`content` 里给 `photos` 数组即可，脚本自动切换模板。
+
+```json
+{
+  "title": "…", "subtitle": "…",
+  "photos": [{"src": "card_img/photo_01.jpg", "caption": "<b>书封</b> …"}],
+  "photos_per_row": 3,
+  "tips": ["…"], "source_lines": ["…"]
+}
+```
+
+| 项 | 说明 |
+|---|---|
+| 模板 | `templates/card_photo.html.j2`（大图网格 + 说明面板 + 使用声明 + 页尾出处） |
+| `photos_per_row` | 每行几张（默认 4；5 张竖图用 3 更均衡） |
+| `--embed-images` | **把图片以 base64 内联进 HTML**：原始字节、不重编码不缩放 → 画质与源文件逐字节一致，产出单文件 HTML |
+| 图片路径 | content 里可用绝对路径 / 任意相对路径，构建时自动复制进 `<out>/card_img/` 并改写引用 |
+
+> ⚠️ 内嵌时务必把 `src="…"` 的**收尾引号**一起写回：漏掉它会让 data URI 吞掉后续属性，base64 带 `=` 填充的图片会整张解码失败（表现为空白格 + alt 文字外泄）。caption 里的 HTML 标签不要放进 `alt`，要用 `striptags`。
 
 **卡片版式**（`--card-style`）：
 
@@ -286,6 +326,21 @@ content JSON 结构（`plan` / `levels` 为可选，缺省时只显示「执行�
 | 模板匹配 | `--wm-template <图>` 提供水印素材，多角度匹配去除 |
 | 手动补框 | agent 目视复核后，用 `--wm-rect "x0,y0,x1,y1"` 补掉漏网水印（像素坐标，可重复）；也可写 `--wm-rect "帧号:x0,y0,x1,y1"` 只补指定帧 |
 
+**截图取景与部位覆盖检查**（2026-12-15 起强制）
+
+截图必须**完整展示动作涉及的主要部位**，否则读者学不到动作。按两类粗分：
+
+| 部位 | 含义 | 取景要求（归一化裁切 `[x, y, w, h]`） |
+|---|---|---|
+| `lower` | 下肢：髋、膝、踝、足 | 裁切底部须到画面 ≥90%（脚/踝不能被切）；高度 ≥30% |
+| `upper` | 上肢：含头部、颈、肩、手臂、躯干上半 | 裁切起点须 ≤25%（头/肩不能被切）；高度 ≥30% |
+| `full` | 全身动作（深蹲、硬拉、弓步等） | 同时满足上、下肢两条 |
+
+- 动作部位判定：content JSON 里每个 exercise 可写 `"part": "lower" | "upper" | "full"`；不写则由 `limb_check.classify_exercise_part()` 按动作名 / 目标的关键词自动判定（膝/腿/髋/臀/踝/足 → lower；肩/臂/胸/背/颈/头/核心 → upper；深蹲/硬拉/弓步 → full）。
+- 裁切坐标写 `"src_crop": [x, y, w, h]`（**原帧**归一化坐标）；不写则不做检查（视为全幅）。
+- 素材顶部有大面积图形（计时器 / 肌群图）、人物位于画面中下部时，用 `"subject_box": [x, y, w, h]` 标出**主体在原帧的位置**，检查会改为按「主体是否被完整框住」判定（覆盖主体高度 ≥90%，裁切底边不低于主体脚部、顶边不高于主体头肩），避免按画面绝对位置误报。
+- `card_builder.build_card()` 会自动跑 `limb_check.audit_card_images()`，结果写进返回值的 `watermark_report['limb_coverage']`，有问题的会打印 `[CARD][覆盖检查]` 警告——**必须目视复核并修图，不能只看警告就交付**。
+
 **agent 必须目视复核**：生成后打开 `card_img/*.jpg` 逐张看一遍。
 残留水印用 `--wm-rect` 补框重跑；**画面里的视频自身字幕/标注（如 "WALL SIT"、体线标注）不能误删**。
 
@@ -320,6 +375,8 @@ content JSON 结构（`plan` / `levels` 为可选，缺省时只显示「执行�
 
 #### 精炼结构化模式（v2.9 起，v2.10 起为**默认**）
 
+> **v2.13.0 起默认是精简版**：不带章节开关时 `--sections brief` 生效 → 骨架只给 4–6 节（内容定位 / 一句话结论 / 关键动作与剂量 / 安全提示 / 出处与版权）。要完整 12 节结构用 `--sections full`。默认交付精简版、完整版需显式索取。
+
 **解决的问题**：旧精简模式把字幕全文原样塞进文档，用户实际拿到的是「一大块没格式整理的文字」，不叫精简。
 
 **分工（C 案：脚本抽字段 + 模型写叙述）**
@@ -329,7 +386,7 @@ content JSON 结构（`plan` / `levels` 为可选，缺省时只显示「执行�
 | 脚本（`url_extract/structured.py`） | 题材判定（评测/硬件、运动 / 教学 / 科研）、抽取**可判定字段**：剂量、动作标题、周计划、评估阈值、FAQ、安全提示、文献引用、评测平台硬件清单、原文锚点 |
 | 模型（agent） | 只写**叙述部分**：定位、一句话结论、原理、原则、进展、局限——每节都附「原文锚点」供引用，写完删除锚点块 |
 
-**章节骨架随题材变化**
+**章节骨架随题材变化**（`--sections brief` 默认只给 4–6 节；`--sections full` 给完整 12 节）
 
 | 题材 | 章节 |
 |---|---|
@@ -357,6 +414,7 @@ python3 extract.py "<URL>" --output result.json --md ./draft.md --refined
 **题材未命中时自动回退**：题材判定不落在四类之内 → 回退到旧精简模式（保留正文，避免丢信息），并在 `result.json` 的 `structured.fallback = true` 标记原因。
 
 > **评测题材判定要点**：强特征词（显卡 / 显存 / 跑分 / 装机 / 硬件 / 帧率 / 评测 / 实测 / 测评）额外加权，避免被「游戏」「数据」这类泛词带偏；非评测题材不受影响（见 `tests/test_default_refined.py`）。
+> **运动题材判定要点（v2.13.0）**：运动同样需要强特征（俯卧撑 / 深蹲 / 静蹲 / 股四头 / 腘绳 / 弹力带 / 每组 / 呼气 / 吸气…）加权，否则「动作 / 保持 / 核心 / 组 / 秒」这类泛词会把内容运营类教程带偏；命中 `涨粉 / 粉丝 / 运营 / 文案 / 口播 / 选题 / 素材 / 爆款 / 钩子 / 脚本 / 剪辑 / 日更 / 排版 / 模板` 等负向词时判给**教学**题材并压制运动分；运动置信度 <0.45 且教学有分时改判教学。实测 40 天涨粉类口播由 `sports(0.4)` → `tutorial(0.96)`。
 > **声明措辞纪律**：无字幕且**非 ASR**（即内容来自公开资料整合而非音轨转写）时，声明**不得**出现「ASR 转写整理」字样，须改用「依据视频简介、标签、评论区与公开资料整合还原」。
 
 > `--local-out` 在结构化模式下写出的文件名加 `_精炼` 后缀（英文版 `_refined`）；必须同时提供最终 Markdown（`--ima-raw-md`）。
@@ -382,10 +440,11 @@ python3 extract.py "<URL>" --output result.json --md ./draft.md --refined
 14. **结构化模式不豁免声明**：`--refined` 产出的文档末尾「重要声明」必须保留，且措辞必须与实际来源一致（ASR 转写 / 官方字幕 / 无字幕推断三者不可混用）
 15. **结构化模式禁止整块转写**：最终文档**不得**出现字幕全文或连续大段原文；叙述部分必须改写为要点，引用只保留短句摘录（脚本侧由测试断言「任意 150 字连续原文不得出现」）
 16. **不留转写留档**：「精炼结构化」是唯一交付物；**不得**额外产出「完整转写.md」之类的转写档案文件（转写只作为工作态留在 `result.json`）
-17. **默认交付精炼结构化**：用户只说「精华」而未指明「完整 / 全文 / 详细」时，默认产出**精炼结构化版**，并说明完整版需显式索取；不得默认输出带完整概览表 + 全量评论 + 长参考清单的完整版
+17. **默认交付精炼精简版**（v2.13.0 起）：用户只说「精华」而未指明「完整 / 全文 / 详细」时，默认产出**精简版结构化文档**（4–6 节：内容定位 / 一句话结论 / 关键动作与剂量 / 安全提示 / 出处与版权），并说明完整 12 节版需显式索取（`--sections full`）；不得默认输出带完整概览表 + 全量评论 + 长参考清单的完整版
 18. **声明措辞与来源一致**：内容若来自公开资料整合而非音轨转写，声明**不得**写「ASR 转写整理」；ASR / 官方字幕 / 公开资料整合三者措辞不可混用
 19. **自动字幕不得冒充官方字幕**：`subtitle.source=opencli-auto` 时，文档必须写「自动字幕（OpenCLI），非官方」；官方字幕不可用时先试 OpenCLI，仍失败才转向社区资料
 20. **最终 Markdown 必须通过验证**：写入 `--local-out`／`--ima-raw` 前检查表格欄数、空章节、TODO／原文锚点与来源声明；未通过时拒绝写入，先修正再交付
+21. **训练卡截图必须完整展示动作部位**：下肢动作（髋/膝/踝/足）取景底部须到画面 ≥90%，上肢动作（含头/肩）取景起点须 ≤25%，全身动作两者兼顾；`card_builder` 会自动跑 `limb_check` 并输出 `[CARD][覆盖检查]` 警告，**警告必须清零或人工确认后才可交付**
 
 ---
 
@@ -445,6 +504,9 @@ python3 extract.py "https://b23.tv/xxx" --output result.json
   - 可选（强烈推荐）：`tenacity`（B 站风控重试 + IMA API 重试）
   - 可选：`cos-python-sdk-v5`（IMA COS 上传 SDK 优先）
   - 可选：`yt-dlp`（YouTube 完整元数据 + 字幕）
+- **playwright + Chromium**（微信公众号文章渲染抽取）：
+  - `pip install playwright && playwright install chromium`
+  - Chromium 缓存路径与 `HOME` 不一致时，模块会自动从 `~/.cache/ms-playwright/chromium-*/chrome-linux/chrome` 找可执行文件并显式传入
 - **Node.js 18+**（一般网页提取）：
   - 推荐：`defuddle`（`npm i -g defuddle`；脚本也支持自动探测 `npx defuddle`）
 - **ffmpeg**（PATH）：小红书视频抽取链路需要

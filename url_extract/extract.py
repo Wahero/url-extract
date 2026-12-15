@@ -68,7 +68,7 @@ import jinja2
 CST = timezone(timedelta(hours=8))
 
 # 版本号（单一来源，与 pyproject.toml 保持同步）
-__version__ = '2.11.0'
+__version__ = '2.15.0'
 
 
 def _configure_stdio_utf8() -> None:
@@ -1913,6 +1913,116 @@ def _run_xhs_video_pipeline(link: str, parsed: dict, save_dir: str) -> dict:
     }
 
 
+def _try_xhs_state_pipeline(url: str, save_dir: str = '') -> dict:
+    """尝试从小红书 SPA 页面的 __INITIAL_STATE__ 免登录抽取笔记（2026-12 新增）。
+
+    discovery 页面（分享链接带 xsec_token）虽然只是 SPA 外壳，但 __INITIAL_STATE__
+    里带完整 noteData：标题 / 作者 / 互动数 / 封面 / 视频 CDN / **字幕轨 URL**。
+
+    成功返回可并入 result 的字段 dict；任何环节失败返回 {}。
+    """
+    try:
+        from . import xhs_state
+    except Exception:
+        return {}
+
+    headers = {
+        'User-Agent': (
+            'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) '
+            'AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1'
+        ),
+        'Accept-Language': 'zh-CN,zh;q=0.9',
+    }
+    try:
+        resp = safe_request('GET', url, headers=headers, timeout=20)
+        html = resp.text or ''
+    except Exception:
+        return {}
+
+    try:
+        note = xhs_state.parse_initial_state(html)
+    except Exception:
+        return {}
+    if not note:
+        return {}
+
+    ident = xhs_state.note_identity(note)
+    streams = xhs_state.video_streams(note)
+    interactions = xhs_state.note_interactions(note)
+    images = xhs_state.note_images(note)
+
+    out: dict = {
+        'title': ident['title'],
+        'desc': ident['desc'],
+        'author': ident['author'],
+        'author_uid': ident['author_uid'],
+        'author_avatar': ident['author_avatar'],
+        'illegal_info': ident['illegal_info'],
+        'publish_ts_ms': ident['publish_ts_ms'],
+        'update_ts_ms': ident['update_ts_ms'],
+        'interact': interactions,
+        'image_list': images,
+        'cover_url': streams['cover_url'] or (images[0]['url'] if images else ''),
+        'cover': streams['cover_url'] or (images[0]['url'] if images else ''),
+        'video_url': streams['h264_url'] or streams['h265_url'],
+        'h264_url': streams['h264_url'],
+        'h265_url': streams['h265_url'],
+        'duration_sec': streams['duration_sec'],
+        'pipeline_status': 'state',
+        'pipeline_stage': 'initial_state',
+    }
+
+    # 字幕轨 → 直接当转写用（平台字幕，省掉 ASR）
+    transcript = ''
+    segments: list = []
+    subtitle_meta: dict = {}
+    for track in xhs_state.subtitle_tracks(note):
+        try:
+            sub_resp = safe_request(
+                'GET', track['url'],
+                headers={'User-Agent': _UA, 'Referer': 'https://www.xiaohongshu.com/'},
+                timeout=20,
+            )
+            text, segs = xhs_state.parse_srt(sub_resp.text or '')
+        except Exception:
+            continue
+        if text:
+            transcript, segments = text, segs
+            subtitle_meta = {
+                'available': True,
+                'source': 'platform-subtitle',
+                'lan': track['lang'],
+                'note': f"小红书平台字幕轨（{track['group']}）",
+            }
+            break
+
+    if transcript:
+        out.update({
+            'transcript': transcript,
+            'transcript_segments': segments,
+            'transcript_duration_sec': out['duration_sec'],
+            'subtitle': subtitle_meta,
+            'partial': False,
+            'pipeline_status': 'state-subtitle',
+            'pipeline_stage': 'subtitle',
+            'note': (
+                f'✅ 免登录抽取成功：SPA 状态含完整 noteData，平台字幕轨 {len(segments)} 段 / '
+                f'{len(transcript)} 字（未使用 ASR）。'
+            ),
+        })
+    elif ident['desc'] or images:
+        out.update({
+            'partial': False,
+            'note': '✅ 免登录抽取成功：图文笔记的标题、正文描述与配图已取得（无字幕轨）。',
+        })
+    else:
+        out.update({
+            'partial': True,
+            'note': '✅ 免登录抽取到笔记元数据（标题 / 互动数 / 封面），但未取得字幕轨或正文。',
+        })
+    return out
+
+
 def extract_xiaohongshu(link: str, *, try_video_cdn: bool = True, save_dir: str = '') -> dict:
     """小红书笔记抽取（v2.6：支持视频笔记无登录态完整抽取）。
 
@@ -1940,6 +2050,14 @@ def extract_xiaohongshu(link: str, *, try_video_cdn: bool = True, save_dir: str 
         'note': '',
         'partial': True,
     }
+
+    # 路径 0（2026-12 新增）：SPA __INITIAL_STATE__ 免登录抽取（标题 / 互动数 / CDN / 平台字幕）
+    state_url = canonical_url if 'xsec_token' in (canonical_url or '') else link
+    state_result = _try_xhs_state_pipeline(state_url, save_dir=save_dir)
+    if state_result:
+        base_result.update(state_result)
+        if base_result.get('transcript') or base_result.get('partial') is False:
+            return base_result
 
     # 路径 1：视频笔记 + 启用 CDN 链路 → 尝试 ASR
     if try_video_cdn and kind == 'video' and item_id:
@@ -2089,17 +2207,66 @@ def extract_douyin(link: str) -> dict:
 # 通用网页 抽取（defuddle 替代 WebFetch）
 # ============================================================
 
+_WECHAT_BROWSER_ENABLED = True
+
+
+def _wechat_page(link: str) -> dict:
+    """微信公众号文章：浏览器渲染取正文（直连会被「环境异常」验证页拦截）。
+
+    返回网页源同构的 dict；渲染失败返回 {}。
+    """
+    if not _WECHAT_BROWSER_ENABLED:
+        return {}
+    if os.environ.get('WECHAT_BROWSER', '1') == '0':
+        return {}
+    try:
+        from . import wechat
+    except Exception:
+        return {}
+    if not wechat.is_wechat_url(link):
+        return {}
+    if not wechat.browser_available():
+        print("[WECHAT] 未安装 playwright，跳过浏览器渲染路径", file=sys.stderr)
+        return {}
+    data = wechat.render_wechat(link)
+    if not data or not data.get('content_markdown'):
+        return {}
+    body = data.get('content_markdown', '')
+    return {
+        'source': 'webpage',
+        'title': data.get('title', ''),
+        'desc': body[:200],
+        'author': data.get('author', ''),
+        'domain': urlparse(link).netloc,
+        'language': 'zh',
+        'published': data.get('publish_time', ''),
+        'site': '微信公众号 · ' + (data.get('account', '') or data.get('author', '')),
+        'word_count': len(body),
+        'content_markdown': body,
+        'url': link,
+        'image_list': data.get('images', []) or [],
+        'rendered': True,
+        'subtitle': {'available': False, 'note': '公众号文章正文由浏览器渲染取得（直连会返回「环境异常」验证页）。'},
+        'note': '数据来源：浏览器渲染（Playwright + Chromium）；mp.weixin.qq.com 直连请求会被「环境异常」验证页拦截。',
+    }
+
+
 def extract_webpage(link: str) -> dict:
     """
-    通用网页完整抽取——优先使用 defuddle CLI 一步提取元数据+正文+Markdown，
+    通用网页完整抽取——公众号文章走浏览器渲染，其余优先 defuddle CLI，
     defuddle 失败时降级到 requests+正则提取 meta 信息。
-    
+
     defuddle 优势：
     - 本地算法提取，无 AI 模型开销，速度更快
     - 自动去除侧栏/广告/页脚/导航等噪音，输出更干净
     - 同时返回 contentMarkdown 和元数据，一步到位
     - 节省 ~50-70% token（相比 WebFetch 返回的含噪音 markdown）
     """
+    # 微信公众号文章：先试浏览器渲染（defuddle/requests 拿不到正文）
+    wx = _wechat_page(link)
+    if wx:
+        return wx
+
     # 优先 defuddle CLI（一步提取完整内容）
     dd_result = run_defuddle(link, 'json')
     if dd_result and dd_result.get('contentMarkdown'):
@@ -2445,6 +2612,17 @@ def _build_context_for_source(data: dict) -> dict:
         'pipeline_files': data.get('pipeline_files', {}) or {},
         'asr_backend': data.get('asr_backend', '') or '',
         'is_apple_platform': data.get('is_apple_platform', False),
+        # XHS 2026-12：SPA __INITIAL_STATE__ 免登录抽取字段
+        'interact': data.get('interact', {}) or {},
+        'illegal_info': data.get('illegal_info', '') or '',
+        'publish_ts_ms': data.get('publish_ts_ms', 0) or 0,
+        'update_ts_ms': data.get('update_ts_ms', 0) or 0,
+        'h264_url': data.get('h264_url', '') or '',
+        'h265_url': data.get('h265_url', '') or '',
+        'image_list': data.get('image_list', []) or [],
+        'rendered': data.get('rendered', False),
+        'site_name': data.get('site', '') or '',
+        'author_avatar': data.get('author_avatar', '') or '',
     }
 
 
@@ -2622,6 +2800,8 @@ def _build_source_disclaimer(data: dict, lang: str = "zh") -> str:
 
     if source == "github":
         return "本文根据 GitHub 仓库资料与 README 自动整理，并非完整的代码、安全性或维护状况审查；重要信息请以仓库内容为准。"
+    if source == "webpage" and data.get("rendered"):
+        return "本文依据浏览器渲染取得的微信公众号原文正文整理；正文与排版可能随原文更新，重要信息请回原文核对。"
     if source == "webpage":
         return "本文根据可提取的网页正文整理；正文可能不完整或随页面更新，重要信息请回到原文核对。"
     if source in video_sources and is_asr:
@@ -2684,7 +2864,7 @@ def _build_markdown_content(data: dict, concise: bool = False) -> str:
     if ctx.get('refined'):
         _st = _load_structured()
         if _st is not None:
-            _sk = _st.build_skeleton(data)
+            _sk = _st.build_skeleton(data, brief=(data.get('sections_mode', 'brief') == 'brief'))
             if _sk.get('domain') and _sk.get('domain') != 'generic':
                 data['structured'] = {
                     'domain': _sk['domain'],
@@ -2808,6 +2988,12 @@ def self_test() -> int:
         "node": shutil.which("node"),
         "npm": shutil.which("npm"),
     }
+    try:
+        from . import wechat as _wechat_mod
+        deps["playwright"] = "ok" if _wechat_mod.browser_available() else "⚠️ 缺失"
+        deps["chromium"] = _wechat_mod._chromium_executable() or "⚠️ 缺失"
+    except Exception:
+        deps["playwright"] = "⚠️ 缺失"
     for name, path in deps.items():
         status = "✅" if path else "⚠️ 缺失"
         print(f"      {name:<10} {status}", file=sys.stderr)
@@ -2821,6 +3007,7 @@ def self_test() -> int:
         "xiaohongshu":  "https://www.xiaohongshu.com/",
         "douyin":       "https://www.douyin.com/",
         "webpage":      "https://example.com/",
+        "wechat":       "https://mp.weixin.qq.com/",
     }
     any_fail = False
     for name, url in endpoints.items():
@@ -2911,6 +3098,10 @@ def main():
     parser.add_argument('--concise', action='store_true', help='精简模式（旧版纯裁剪，兼容开关）：Markdown 只输出内容主体（字幕/正文/转写/README）+ 末尾「重要声明」，省略概览表、评论、参考资料等其余章节（同时作用于 --md / --local-out / --ima-raw）')
     parser.add_argument('--refined', action='store_true', help='精炼结构化草稿模式（默认）：脚本抽字段，Agent 根据骨架补写叙述；--md 输出草稿，--local-out / --ima-raw 仅接受已完成的 --ima-raw-md 文件')
     parser.add_argument('--full', action='store_true', help='完整模式（v2.10.0 新增）：保留概览表、评论、参考资料等全部章节，与 v2.9 之前的默认行为一致')
+    parser.add_argument('--no-browser', action='store_true',
+                        help='禁用公众号文章的浏览器渲染路径（默认启用，需要 playwright + chromium）')
+    parser.add_argument('--sections', choices=['brief', 'full'], default='brief',
+                        help='结构化章节粒度：brief=精简版 4–6 节（默认：先交精简版，要细节再说完整版）；full=完整 12 节结构')
     # 訓練卡（教學題材 + 有劑量 -> 可打印卡片）v2.8.0
     parser.add_argument('--card', nargs='?', const='ask', choices=['ask', 'auto', 'off'], default='off',
                         help='訓練卡功能：ask=判定為「教學題材+有劑量」時提示詢問使用者；auto=直接生成；off=關閉（預設）')
@@ -2957,6 +3148,9 @@ def main():
         print(f"ERROR: 抽取失败 ({type(e).__name__}): {e}", file=sys.stderr)
         traceback.print_exc(file=sys.stderr)
         sys.exit(1)
+    global _WECHAT_BROWSER_ENABLED
+    if args.no_browser:
+        _WECHAT_BROWSER_ENABLED = False
     data['extracted_at'] = datetime.now(tz=CST).strftime('%Y-%m-%d %H:%M:%S')
     data['version'] = __version__
     data['lang'] = args.lang
@@ -2969,6 +3163,7 @@ def main():
         mode = 'refined'
     data['concise'] = (mode == 'concise')
     data['refined'] = (mode == 'refined')
+    data['sections_mode'] = args.sections if mode == 'refined' else 'full'
     data['markdown_mode'] = mode
     data['markdown_status'] = 'ready'
 
@@ -2980,7 +3175,7 @@ def main():
             data['refined'] = False
             data['markdown_mode'] = 'concise'
         else:
-            _sk = _st.build_skeleton(data)
+            _sk = _st.build_skeleton(data, brief=(data.get('sections_mode', 'brief') == 'brief'))
             data['structured'] = {
                 'domain': _sk['domain'],
                 'profile': _sk['profile'],

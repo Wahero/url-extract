@@ -1,0 +1,105 @@
+<!DOCTYPE html>
+<html lang="zh-Hans"><head><meta charset="utf-8">
+<title>{{ title }}</title>
+<style>
+{% include 'card_base.css' %}
+{% include 'card_theme_' + card_style + '.css' %}
+/* ---- 照片卡专用 ---- */
+.photo-grid {
+  display: grid;
+  grid-template-columns: repeat({{ photos_per_row | default(4) }}, 1fr);
+  gap: 3mm;
+  align-items: start;
+}
+.photo {
+  background: #fff;
+  border: .3mm solid var(--line);
+  overflow: hidden;
+}
+.photo img {
+  display: block;
+  width: 100%;
+  height: auto;
+  /* 保持原始画质：不加滤镜、不重采样 */
+}
+.photo .cap {
+  font-size: 6.8pt;
+  line-height: 1.45;
+  color: var(--muted);
+  padding: 1.4mm 2mm 1.8mm;
+  border-top: .3mm solid var(--line);
+}
+.photo .cap b { color: var(--ink); }
+.photo-note {
+  font-size: 7.2pt;
+  color: var(--muted);
+  margin-top: 2mm;
+}
+@page { size: A4; margin: 0; }
+</style></head>
+<body class="theme-{{ card_style }}">
+<main class="sheet">
+
+  <header class="masthead">
+    <div class="masthead-main">
+      <div class="eyebrow">{{ eyebrow | default('PHOTO CARD / 图片卡') }}</div>
+      <h1 class="title">{{ title }}{% if title_accent %}<br><em>{{ title_accent }}</em>{% endif %}</h1>
+      {% if subtitle %}<p class="subtitle">{{ subtitle }}</p>{% endif %}
+    </div>
+    {% if badges %}
+    <div class="badges">
+      {% for b in badges %}<span class="badge{% if b.ghost or b.alt %} ghost{% endif %}">{{ b.text }}</span>{% endfor %}
+    </div>
+    {% endif %}
+  </header>
+
+  {% if hero_quote or hero_note %}
+  <section class="hero{% if not hero_stat %} no-stat{% endif %}">
+    <div class="hero-text">
+      {% if hero_quote %}<p class="hero-quote">{{ hero_quote }}</p>{% endif %}
+      {% if hero_note %}<p class="hero-note">{{ hero_note }}</p>{% endif %}
+    </div>
+    {% if hero_stat %}
+    <div class="hero-stat">
+      <strong>{{ hero_stat }}</strong>
+      {% if hero_stat_label %}<small>{{ hero_stat_label }}</small>{% endif %}
+    </div>
+    {% endif %}
+  </section>
+  {% endif %}
+
+  {% if photos %}
+  <section class="photo-grid" aria-label="内容图片">
+    {% for ph in photos %}
+    <figure class="photo">
+      {% if ph.src %}<img src="{{ ph.src }}" alt="{% if ph.caption %}{{ ph.caption | striptags | replace('"', '') }}{% else %}内容图片{% endif %}">{% endif %}
+      {% if ph.caption %}<figcaption class="cap">{{ ph.caption | safe }}</figcaption>{% endif %}
+    </figure>
+    {% endfor %}
+  </section>
+  {% endif %}
+
+  {% if tips %}
+  <section class="panel">
+    <h3>{{ tips_title | default('说明') }}</h3>
+    <ul>{% for t in tips %}<li>{{ t }}</li>{% endfor %}</ul>
+    {% if warn %}<p class="warn">{{ warn }}</p>{% endif %}
+  </section>
+  {% endif %}
+
+  {% if photo_note %}<p class="photo-note">{{ photo_note }}</p>{% endif %}
+
+  <div class="notice"><b>{% if card_lang == 'en' %}USAGE{% else %}使用声明{% endif %}</b><span>{{ personal_use_notice }}</span></div>
+
+  <footer class="footer">
+    <div>
+      {% for line in source_lines %}{{ line|safe }}<br>{% endfor %}
+      <b>{% if card_lang == 'en' %}Copyright: {% else %}版权：{% endif %}</b>{{ copyright_notice }}
+    </div>
+    <div class="fine">
+      <b>{% if card_lang == 'en' %}Disclaimer: {% else %}声明：{% endif %}</b>{{ card_disclaimer }}
+    </div>
+  </footer>
+
+</main>
+</body></html>
