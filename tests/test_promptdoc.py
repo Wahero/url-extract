@@ -17,7 +17,7 @@ SAMPLE = ("""今天讲三个提示词。
 
 「帮我生成一张赛博朋克风格的城市夜景图，霓虹灯，雨天，35mm 胶片质感，竖版 9:16」
 
-所谓镜头语言和画风统一，其实要先定好视觉基准。
+所谓镜头语言和画风统一，其实要先定好视觉基准
 
 You are a senior prompt engineer. Rewrite the draft prompt into Role, Task, Constraints, Output.
 """)

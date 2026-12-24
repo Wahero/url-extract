@@ -174,7 +174,13 @@ def detect_prompt_candidates(text: str, limit: int = 40) -> list:
             continue
         if line.startswith(('#', '*', '|', '-', '>', chr(96))):
             continue
-        if len(_norm(line)) > 120:
+        if '**' in line:
+            # Markdown 加粗的标题/清单项，多半是章节名而不是提示词
+            continue
+        if line.endswith('。'):
+            # 完整的陈述句，多半是文档正文而不是提示词
+            continue
+        if len(_norm(line)) > 80:
             continue
         if _has_taste_word(line) and len(_norm(line)) >= 12:
             _add(line, 'weak_mention', 0.38, '含提示词相关关键词但不像完整提示词', m.start())
