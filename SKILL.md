@@ -203,6 +203,10 @@ apple-speech / whisper / google-cloud-speech transcribe --language zh-CN
 - 阈值 `--prompt-doc-threshold`（默认 0.70）：低于阈值进「待确认」清单。
 - 输出路径 `--prompt-doc-out`；默认与 `--output` 同目录、沿用来源前缀：`<來源>提示詞_<標題>.md`（与精华主文档分开）。
 - 文档结构：标题与「这是提示词生成提示词文档」的用途声明 → 怎么用（占位符替换法）→ **提示词清单（已确认）** → **待确认（需你确认是否算提示词）** → 来源与版权。
+- **两种形态**（`--prompt-doc-style`）：
+  - `brief`（默认）= **人读版**：每条提示词压成一行（`promptdoc_brief.condense_one_line()` 取首句），配「怎么用」三步与可选的「可以替换的视觉方案」，适合直接复制使用；
+  - `full` = 工程版：保留原文全文、判定依据与完整待确认表。
+  - 辅助：`--prompt-doc-variants <file>`（每行一个视觉方案）→ 渲染成「可以替换的视觉方案」；`--prompt-doc-brief <file>`（JSON 数组 `[{"title":..,"brief":..}]`）→ 按标题覆盖人读版的一行文案。
 - `result.json` 会写 `prompt_doc` 区块（路径、已确认/待确认条目、候选明细）；结构化骨架另有 `fields.prompts`，供 Agent 判断「内容里有没有提示词」。
 
 > **Agent 行为准则**：`ask` 模式下终端会打印待确认条目——**必须用 `ask_user` 让用户确认哪些算提示词**，确认后才把条目并入清单并交付；不要替用户拍板。

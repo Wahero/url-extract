@@ -68,7 +68,7 @@ import jinja2
 CST = timezone(timedelta(hours=8))
 
 # 版本号（单一来源，与 pyproject.toml 保持同步）
-__version__ = '2.16.1'
+__version__ = '2.17.0'
 
 
 def _configure_stdio_utf8() -> None:
@@ -3208,6 +3208,12 @@ def main():
                         help='从本地文本文件抽取提示词（不扫抽取结果）——用于「画面/OCR 文字」这类不在正文里的提示词')
     parser.add_argument('--prompt-doc-title', default='',
                         help='提示词文档标题（默认取原内容标题；正文抽取失败时用它）')
+    parser.add_argument('--prompt-doc-style', choices=['brief', 'full'], default='brief',
+                        help='提示词文档形态：brief=人读版（每条一行，可直接复制，默认）；full=工程版（含原文、判定依据与完整待确认表）')
+    parser.add_argument('--prompt-doc-variants', default='',
+                        help='视觉方案清单文件（每行一个），渲染成「可以替换的视觉方案」小节')
+    parser.add_argument('--prompt-doc-brief', default='',
+                        help='人读版一行文案覆盖文件（JSON 数组：[{"title":..,"brief":..}]），按标题匹配')
     # 訓練卡（教學題材 + 有劑量 -> 可打印卡片）v2.8.0
     parser.add_argument('--card', nargs='?', const='ask', choices=['ask', 'auto', 'off'], default='off',
                         help='訓練卡功能：ask=判定為「教學題材+有劑量」時提示詢問使用者；auto=直接生成；off=關閉（預設）')
@@ -3341,7 +3347,34 @@ def main():
                     'extracted_at': data.get('extracted_at', ''),
                     'version': __version__,
                 }
-                _doc = _pd.render_prompt_doc(_meta, _conf, _pend, lang=args.lang)
+                # 视觉方案清单 / 人读版一行文案覆盖
+                if args.prompt_doc_variants:
+                    try:
+                        with open(args.prompt_doc_variants, encoding='utf-8') as _vf:
+                            _meta['variants'] = [l.strip() for l in _vf if l.strip()]
+                    except OSError as _e:
+                        print('[PROMPT] 讀取視覺方案失敗: %s' % _e, file=sys.stderr)
+                if args.prompt_doc_brief:
+                    try:
+                        import json as _json
+                        with open(args.prompt_doc_brief, encoding='utf-8') as _bf:
+                            _ov = _json.load(_bf)
+                        _map = {str(x.get('title', '')).strip(): x.get('brief', '') for x in (_ov or []) if isinstance(x, dict)}
+                        for _c in _conf:
+                            _t = (_c.get('title') or '').strip()
+                            if _t in _map and _map[_t]:
+                                _c['brief'] = _map[_t]
+                    except Exception as _e:
+                        print('[PROMPT] 讀取一行文案覆蓋失敗: %s' % _e, file=sys.stderr)
+                if args.prompt_doc_style == 'brief':
+                    try:
+                        from . import promptdoc_brief as _pdb
+                        _doc = _pdb.render_prompt_doc_brief(_meta, _conf, _pend, lang=args.lang)
+                    except Exception as _e:
+                        print('[PROMPT] 人讀版渲染失敗，回退工程版: %s' % _e, file=sys.stderr)
+                        _doc = _pd.render_prompt_doc(_meta, _conf, _pend, lang=args.lang)
+                else:
+                    _doc = _pd.render_prompt_doc(_meta, _conf, _pend, lang=args.lang)
                 _out = args.prompt_doc_out or _default_prompt_doc_path(data, args.output)
                 try:
                     os.makedirs(os.path.dirname(os.path.abspath(_out)) or '.', exist_ok=True)

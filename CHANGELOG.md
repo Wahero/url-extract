@@ -1,5 +1,14 @@
 # Changelog
 
+## [2.17.0] — 2026-12-24
+
+### Added
+- **提示词文档「人读版」形态**（`url_extract/promptdoc_brief.py`，`--prompt-doc-style brief` 为默认）
+  - 每条提示词压成一行（`condense_one_line()` 取首句、超长截断），配「怎么用」三步与可选的「可以替换的视觉方案」小节，适合人读与直接复制；`full` 仍是工程版（原文全文 + 判定依据 + 完整待确认表）。
+  - `--prompt-doc-variants <file>`：每行一个视觉方案，渲染成可替换清单。
+  - `--prompt-doc-brief <file>`：JSON 数组 `[{"title":..,"brief":..}]`，按标题覆盖人读版的一行文案（人工精修优于自动截句）。
+- 新增 `tests/test_promptdoc_brief.py`（6 個用例）；全套 422 個測試通過。
+
 ## [2.16.1] — 2026-12-24
 
 ### Fixed
