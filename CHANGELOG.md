@@ -1,5 +1,18 @@
 # Changelog
 
+## [2.16.0] — 2026-12-24
+
+### Added
+- **提示詞文件（可選預設項）**：從視頻字幕 / 文章正文裡抽取可複用的提示詞，整理成一份獨立的「**提示詞生成提示詞文件**」——不是內容摘要，而是可填空模板：挑一條 → 替換 `{佔位符}` → 粘進模型 → 得到同類新內容。
+  - 新增 `url_extract/promptdoc.py`：`detect_prompt_candidates()`（四檔判定：`explicit_quote` 原文明確標註為提示詞 / `quoted_instruction` 引號內祈使句 / `imperative_line` 獨立成段的祈使句 / `weak_mention` 只含關鍵詞）、`split_by_confidence()`、`render_prompt_doc()`。
+  - 新增 CLI：`--prompt-doc {off,auto,ask}`（預設 `off`）、`--prompt-doc-out`、`--prompt-doc-threshold`（預設 0.70）。
+    - `auto`：檢測到提示詞就自動生成文件；
+    - `ask`：生成文件並把**存疑條目列到終端輸出**，由 agent 用 ask_user 讓使用者確認後再併入清單；
+    - `off`：關閉（預設）。
+  - `result.json` 新增 `prompt_doc` 區塊（路徑 / 已確認與待確認條目 / 候選明細），結構化骨架新增 `fields.prompts`，供 agent「判斷到有提示詞就自動匹配」。
+  - 抽取結果與檔名沿用既有來源前綴：`<來源>提示詞_<標題>.md`，與精華主文档分開存放。
+- 新增 `tests/test_promptdoc.py`（9 個用例）；全套 411 個測試通過。
+
 ## [2.15.1] — 2026-12-16
 
 ### Fixed

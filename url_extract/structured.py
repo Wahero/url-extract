@@ -727,6 +727,12 @@ def build_skeleton(data: dict, brief: bool = False) -> dict:
     if domain in ("tutorial", "research"):
         # 教學/科研裡的「398 個文件」「3 天」不是訓練劑量，避免污染步驟要點。
         doses = [d for d in doses if d["kind"] not in ("个数", "天数")]
+    # 提示詞候選（v2.16.0）：讓 agent 能「判斷到有提示詞就自動匹配」
+    try:
+        from . import promptdoc as _pd_mod
+        prompt_candidates = _pd_mod.detect_prompt_candidates(text, limit=12)
+    except Exception:
+        prompt_candidates = []
     fields = {
         "actions": extract_actions(text),
         "doses": doses,
@@ -735,6 +741,7 @@ def build_skeleton(data: dict, brief: bool = False) -> dict:
         "faq": extract_faq(collect_body_text(data)),
         "safety": extract_safety(text),
         "refs": extract_refs(refs_text),
+        "prompts": prompt_candidates,
     }
     specs = (SECTION_SPECS_BRIEF if brief else SECTION_SPECS).get(domain, SECTION_SPECS["generic"])
     hints = NARRATIVE_HINTS.get(domain, NARRATIVE_HINTS["generic"])

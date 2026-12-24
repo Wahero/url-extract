@@ -275,4 +275,4 @@ def test_build_markdown_content_signature_accepts_concise():
 
 
 def test_version_bumped():
-    assert extract.__version__ == '2.15.1'
+    assert extract.__version__ == '2.16.0'

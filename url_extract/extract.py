@@ -68,7 +68,7 @@ import jinja2
 CST = timezone(timedelta(hours=8))
 
 # 版本号（单一来源，与 pyproject.toml 保持同步）
-__version__ = '2.15.1'
+__version__ = '2.16.0'
 
 
 def _configure_stdio_utf8() -> None:
@@ -1219,6 +1219,32 @@ def fetch_bili_top_replies(aid: int, top_n: int = 3) -> list:
 # GitHub 抽取
 # ============================================================
 
+def _fetch_github_readme(owner: str, repo: str) -> str:
+    """抓取仓库 README 正文（base64 解码）；失败返回空串。
+
+    有了 README 正文，提示词仓库这类「正文里全是模板」的仓库才能被提示词文档功能扫到。
+    """
+    import base64 as _b64
+    try:
+        r = requests.get(
+            f'https://api.github.com/repos/{owner}/{repo}/readme',
+            headers={'Accept': 'application/vnd.github.raw', 'User-Agent': 'WorkBuddy/2.0'},
+            timeout=15,
+        )
+        if r.status_code != 200:
+            return ''
+        text = r.text or ''
+        if 'base64' in r.headers.get('Content-Type', '') or text.startswith('{"'):
+            try:
+                data = r.json()
+                return _b64.b64decode(data.get('content', '') or '').decode('utf-8', 'ignore')
+            except Exception:
+                return ''
+        return text
+    except Exception:
+        return ''
+
+
 def extract_github(link: str) -> dict:
     """GitHub仓库信息抽取（优先gh CLI → REST API → defuddle 三级降级）。"""
     parsed = parse_repo(link)
@@ -1300,7 +1326,8 @@ def extract_github(link: str) -> dict:
             'pushed_at': d.get('pushed_at', ''),
             'url': d.get('html_url', link),
             'homepage': d.get('homepage', ''),
-            'note': '数据来源：GitHub REST API',
+            'content_markdown': _fetch_github_readme(owner, repo),
+            'note': '数据来源：GitHub REST API（含 README 正文）',
         }
     except Exception as e:
         # REST API 也失败 → defuddle 最后兜底
@@ -3056,6 +3083,65 @@ def _load_structured():
         return None
 
 
+def _load_promptdoc():
+    """載入 promptdoc 模組（v2.16.0 提示詞文件）。"""
+    try:
+        from . import promptdoc as _mod
+        return _mod
+    except ImportError:
+        pass
+    try:
+        import importlib.util
+        _here = os.path.dirname(os.path.abspath(__file__))
+        _spec = importlib.util.spec_from_file_location(
+            '_url_extract_promptdoc', os.path.join(_here, 'promptdoc.py'))
+        if _spec is None or _spec.loader is None:
+            return None
+        _mod = importlib.util.module_from_spec(_spec)
+        _spec.loader.exec_module(_mod)
+        return _mod
+    except Exception:
+        return None
+
+
+def _prompt_source_text(data: dict) -> str:
+    """收集可扫描提示詞的文本：字幕 / 轉寫 / 正文 / 描述。"""
+    parts = []
+    for key in ('transcript', 'content_markdown', 'desc', 'description', 'full_text'):
+        v = data.get(key)
+        if isinstance(v, str) and v.strip():
+            parts.append(v.strip())
+    sub = data.get('subtitle') or {}
+    if isinstance(sub, dict):
+        v = sub.get('full_text')
+        if isinstance(v, str) and v.strip():
+            parts.append(v.strip())
+    return '\n\n'.join(parts)
+
+
+def _source_label_for(data: dict) -> str:
+    src = data.get('source', '')
+    labels = {
+        'bilibili': 'B站视频', 'youtube': 'YouTube 视频', 'xiaohongshu': '小红书笔记',
+        'douyin': '抖音视频', 'weishi': '腾讯微视视频', 'github': 'GitHub 仓库',
+        'webpage': '网页文章',
+    }
+    base = labels.get(src, src or '原内容')
+    title = data.get('title') or data.get('full_name') or ''
+    if title:
+        return '%s《%s》' % (base, title[:60])
+    return base
+
+
+def _default_prompt_doc_path(data: dict, out_hint: str = '') -> str:
+    """提示詞文档默认输出路径：與 --output 同目錄，前綴 <來源>提示詞_<標題>.md"""
+    src = data.get('source', 'webpage')
+    prefix = _SOURCE_PREFIX.get(src, '提示词_').replace('精华_', '')
+    title = _sanitize_filename(data.get('title') or data.get('full_name') or '提示词')
+    base = os.path.dirname(os.path.abspath(out_hint)) if out_hint else os.getcwd()
+    return os.path.join(base, '%s提示词_%s.md' % (prefix, title))
+
+
 def _load_card_builder():
     """載入 card_builder 模組（相容套件內匯入與直接以檔案路徑載入兩種情況）。"""
     try:
@@ -3102,6 +3188,14 @@ def main():
                         help='禁用公众号文章的浏览器渲染路径（默认启用，需要 playwright + chromium）')
     parser.add_argument('--sections', choices=['brief', 'full'], default='brief',
                         help='结构化章节粒度：brief=精简版 4–6 节（默认：先交精简版，要细节再说完整版）；full=完整 12 节结构')
+    # 提示词文档（可选预设项）：从内容里抽提示词 → 另存一份「提示词生成提示词」文档
+    parser.add_argument('--prompt-doc', nargs='?', const='auto', choices=['off', 'auto', 'ask'], default='off',
+                        help='提示词文档（预设选项下的可选项）：auto=检测到提示词就自动生成；ask=生成并列出存疑条目交用户确认；off=关闭（默认）')
+    parser.add_argument('--prompt-doc-out', default='', help='提示词文档输出路径（默认与 --output 同目录）')
+    parser.add_argument('--prompt-doc-threshold', type=float, default=0.70,
+                        help='提示词判定阈值：置信度低于此值进「待确认」清单（默认 0.70）')
+    parser.add_argument('--prompt-doc-text', default='',
+                        help='从本地文本文件抽取提示词（不扫抽取结果）——用于「画面/OCR 文字」这类不在正文里的提示词')
     # 訓練卡（教學題材 + 有劑量 -> 可打印卡片）v2.8.0
     parser.add_argument('--card', nargs='?', const='ask', choices=['ask', 'auto', 'off'], default='off',
                         help='訓練卡功能：ask=判定為「教學題材+有劑量」時提示詢問使用者；auto=直接生成；off=關閉（預設）')
@@ -3183,6 +3277,7 @@ def main():
                 'fields': _sk['fields'],
                 'transcript': _sk.get('transcript', ''),
                 'fallback': _sk['domain'] == 'generic',
+                'prompt_candidates': _sk.get('fields', {}).get('prompts', []),
             }
             if _sk['domain'] == 'generic':
                 print("[STRUCTURED] 題材未命中（評測 / 運動 / 教學 / 科研），回退為精簡模式以保留正文", file=sys.stderr)
@@ -3193,7 +3288,75 @@ def main():
                       f"（confidence={_sk['profile'].get('confidence')}）"
                       f"｜動作 {len(_f['actions'])} / 劑量 {len(_f['doses'])} / 週計劃 {len(_f['weekly_plan'])}"
                       f" / 閾值 {len(_f['levels'])} / FAQ {len(_f['faq'])} / 安全 {len(_f['safety'])}"
-                      f" / 文獻 {len(_f['refs'])}", file=sys.stderr)
+                      f" / 文獻 {len(_f['refs'])}"
+                      f" / 提示詞 {len(_f.get('prompts', []))}", file=sys.stderr)
+
+    # ---- 提示詞文件（可選預設項，v2.16.0）----
+    if args.prompt_doc != 'off':
+        _pd = _load_promptdoc()
+        if _pd is None:
+            print("[PROMPT] 警告: 無法載入 promptdoc 模組，跳過提示詞文件", file=sys.stderr)
+        else:
+            _text = _prompt_source_text(data)
+            _text_from = '正文 / 字幕文本扫描（规则判定）'
+            if args.prompt_doc_text:
+                try:
+                    with open(args.prompt_doc_text, encoding='utf-8') as _tf:
+                        _text = _tf.read()
+                    _text_from = '本地文本文件 %s（规则判定）' % os.path.basename(args.prompt_doc_text)
+                except OSError as _e:
+                    print('[PROMPT] 讀取 %s 失敗: %s' % (args.prompt_doc_text, _e), file=sys.stderr)
+            _cands = _pd.detect_prompt_candidates(_text)
+            _conf, _pend = _pd.split_by_confidence(_cands, threshold=args.prompt_doc_threshold)
+            if _cands:
+                _meta = {
+                    'title': data.get('title') or data.get('full_name') or '提示詞集',
+                    'url': data.get('url', '') or source_url,
+                    'source_label': _source_label_for(data),
+                    'extract_method': _text_from,
+                    'threshold': args.prompt_doc_threshold,
+                    'extracted_at': data.get('extracted_at', ''),
+                    'version': __version__,
+                }
+                _doc = _pd.render_prompt_doc(_meta, _conf, _pend, lang=args.lang)
+                _out = args.prompt_doc_out or _default_prompt_doc_path(data, args.output)
+                try:
+                    os.makedirs(os.path.dirname(os.path.abspath(_out)) or '.', exist_ok=True)
+                    with open(_out, 'w', encoding='utf-8') as _f:
+                        _f.write(_doc)
+                except OSError as _e:
+                    print("[PROMPT] 寫入失敗: %s" % _e, file=sys.stderr)
+                    _out = ''
+                data['prompt_doc'] = {
+                    'enabled': True,
+                    'mode': args.prompt_doc,
+                    'path': _out,
+                    'confirmed': len(_conf),
+                    'pending': len(_pend),
+                    'candidates': _cands[:40],
+                    'pending_items': [
+                        {'text': c.get('text', ''), 'kind': c.get('kind', ''),
+                         'confidence': c.get('confidence', 0), 'evidence': c.get('evidence', '')}
+                        for c in _pend
+                    ],
+                    'confirmed_items': [
+                        {'text': c.get('text', ''), 'kind': c.get('kind', ''),
+                         'confidence': c.get('confidence', 0), 'evidence': c.get('evidence', '')}
+                        for c in _conf
+                    ],
+                }
+                print("[PROMPT] 檢測到 %d 條候選（已確認 %d，待確認 %d）→ %s"
+                      % (len(_cands), len(_conf), len(_pend), _out), file=sys.stderr)
+                if _pend and args.prompt_doc == 'ask':
+                    print("[PROMPT][待確認] 以下條目不確定是否算提示詞，需在使用者確認後才並入清單：", file=sys.stderr)
+                    for _i, _c in enumerate(_pend[:10], 1):
+                        print("  %02d [%.2f] %s" % (_i, float(_c.get('confidence', 0)),
+                                                  _c.get('text', '').replace('\n', ' ')[:70]), file=sys.stderr)
+            else:
+                data['prompt_doc'] = {'enabled': True, 'mode': args.prompt_doc,
+                                      'path': '', 'confirmed': 0, 'pending': 0,
+                                      'candidates': [], 'pending_items': [], 'confirmed_items': []}
+                print("[PROMPT] 未檢測到提示詞候選", file=sys.stderr)
 
     # ---- 訓練卡判定（v2.8.0）----
     if args.card != 'off':
