@@ -3126,7 +3126,17 @@ def _source_label_for(data: dict) -> str:
         'douyin': '抖音视频', 'weishi': '腾讯微视视频', 'github': 'GitHub 仓库',
         'webpage': '网页文章',
     }
-    base = labels.get(src, src or '原内容')
+    if src == 'text':
+        # 正文抽取失败、只有本地文字时的兜底：按域名猜来源
+        host = urlparse(data.get('url', '') or '').netloc
+        host_labels = {
+            'www.bilibili.com': 'B站视频', 'bilibili.com': 'B站视频',
+            'www.youtube.com': 'YouTube 视频', 'mp.weixin.qq.com': '微信公众号文章',
+            'www.xiaohongshu.com': '小红书笔记',
+        }
+        base = host_labels.get(host, host or '原内容')
+    else:
+        base = labels.get(src, src or '原内容')
     title = data.get('title') or data.get('full_name') or ''
     if title:
         return '%s《%s》' % (base, title[:60])
@@ -3196,6 +3206,8 @@ def main():
                         help='提示词判定阈值：置信度低于此值进「待确认」清单（默认 0.70）')
     parser.add_argument('--prompt-doc-text', default='',
                         help='从本地文本文件抽取提示词（不扫抽取结果）——用于「画面/OCR 文字」这类不在正文里的提示词')
+    parser.add_argument('--prompt-doc-title', default='',
+                        help='提示词文档标题（默认取原内容标题；正文抽取失败时用它）')
     # 訓練卡（教學題材 + 有劑量 -> 可打印卡片）v2.8.0
     parser.add_argument('--card', nargs='?', const='ask', choices=['ask', 'auto', 'off'], default='off',
                         help='訓練卡功能：ask=判定為「教學題材+有劑量」時提示詢問使用者；auto=直接生成；off=關閉（預設）')
@@ -3232,16 +3244,25 @@ def main():
     try:
         data = extract(args.link)
     except URLError as e:
-        print(f"ERROR: {e}", file=sys.stderr)
-        sys.exit(1)
+        if args.prompt_doc != 'off' and args.prompt_doc_text:
+            # 提示詞只存在於「畫面/OCR 文字」時（如螢幕錄製視頻），正文抽取失敗不該擋住提示詞文件
+            print(f"WARN: 正文抽取失敗（{e}），但指定了 --prompt-doc-text，繼續生成提示詞文件", file=sys.stderr)
+            data = {'source': 'text', 'title': '', 'url': args.link, 'error': str(e)}
+        else:
+            print(f"ERROR: {e}", file=sys.stderr)
+            sys.exit(1)
     except (KeyboardInterrupt, SystemExit):
         raise
     except Exception as e:
         # 其它未捕获异常：打印堆栈 + 退出码 1
         import traceback
-        print(f"ERROR: 抽取失败 ({type(e).__name__}): {e}", file=sys.stderr)
-        traceback.print_exc(file=sys.stderr)
-        sys.exit(1)
+        if args.prompt_doc != 'off' and args.prompt_doc_text:
+            print(f"WARN: 正文抽取失敗（{type(e).__name__}: {e}），但指定了 --prompt-doc-text，繼續生成提示詞文件", file=sys.stderr)
+            data = {'source': 'text', 'title': '', 'url': args.link, 'error': str(e)}
+        else:
+            print(f"ERROR: 抽取失败 ({type(e).__name__}): {e}", file=sys.stderr)
+            traceback.print_exc(file=sys.stderr)
+            sys.exit(1)
     global _WECHAT_BROWSER_ENABLED
     if args.no_browser:
         _WECHAT_BROWSER_ENABLED = False
@@ -3310,7 +3331,9 @@ def main():
             _conf, _pend = _pd.split_by_confidence(_cands, threshold=args.prompt_doc_threshold)
             if _cands:
                 _meta = {
-                    'title': data.get('title') or data.get('full_name') or '提示詞集',
+                    'title': (args.prompt_doc_title or data.get('title') or data.get('full_name')
+                              or (os.path.splitext(os.path.basename(args.prompt_doc_text))[0] if args.prompt_doc_text else '')
+                              or '提示詞集'),
                     'url': data.get('url', '') or source_url,
                     'source_label': _source_label_for(data),
                     'extract_method': _text_from,

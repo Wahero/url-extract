@@ -27,6 +27,13 @@ IMPERATIVE_HEADS = (
     'Imagine', 'Write', 'Generate', 'Create', 'Act as', 'You are', 'Role', 'Summarize', 'Explain',
 )
 
+# 界面话术白名单：这些是 UI 控件/导航文案，不是提示词
+UI_PHRASES = (
+    '输出将保存在', '请在此处', '购买更多', '立即购买', '点击下载', '登录后', '关注后',
+    '评论区', '点击查看', '扫码', '订阅', '保存到', '请选择', '搜索结果', '加载中',
+    '更多信息', '展开全文', '查看更多', '已保存', '复制链接', '加入购物车',
+)
+
 PROMPT_TASTE_WORDS = (
     '风格', '镜头', '画面', '光线', '氛围', '色调', '质感', '构图', '细节', '风格化',
     '提示', '模板', '格式', '语气', '口吻', '人设', '画风', '运镜', '分镜',
@@ -94,11 +101,19 @@ def detect_prompt_candidates(text: str, limit: int = 40) -> list:
         elif _has_taste_word(inner):
             _add(inner, 'weak_mention', 0.42, '引号内含风格/提示类关键词', m.start())
 
-    # 3) 独立成段的祈使句 → 采信
+    # 3) 独立成段的祈使句 → 采信（过滤界面话术与普通陈述句）
     for blk in _split_blocks(text):
         for line in blk.split('\n'):
             line = line.strip().lstrip('-*·• ').strip()
             if not (MIN_LEN <= len(line) <= 220):
+                continue
+            if any(p in line for p in UI_PHRASES):
+                continue
+            # 普通陈述句（以句号收尾且没有逗号/冒号）不算提示词
+            if line.endswith('。') and not any(ch in line for ch in '，,：:'):
+                continue
+            # 过去式叙述（生成了/写了/画了）不是指令
+            if re.match(r'^\s*(生成|写|画|做|输出|创建|描述|列出)[了过]', line):
                 continue
             if _looks_imperative(line) and not _has_taste_word(line):
                 _add(line, 'imperative_line', 0.70, '独立成段的祈使句', max(0, text.find(line)))
@@ -109,6 +124,8 @@ def detect_prompt_candidates(text: str, limit: int = 40) -> list:
         line = m.group(0).strip()
         if EXPLICIT_RE.match(line) or re.match(r'(提示词|提示语|咒语|指令)\s*[：:]', line):
             # 开头就是「提示词 / prompt」的，交给规则 1 处理，这里不重复收
+            continue
+        if any(p in line for p in UI_PHRASES):
             continue
         if _has_taste_word(line) and len(_norm(line)) >= 12:
             _add(line, 'weak_mention', 0.38, '含提示词相关关键词但不像完整提示词', m.start())
