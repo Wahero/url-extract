@@ -66,6 +66,24 @@ def _split_blocks(text: str) -> list:
     return [p.strip() for p in parts if p and p.strip()]
 
 
+def _heading_before(text: str, pos: int) -> str:
+    """取引用块之前最近的小标题（如「1. **P01 · 粗建模**」），用作清单条目标题。"""
+    if pos <= 0:
+        return ''
+    head = text[:pos].rstrip().split('\n')[-4:]
+    for line in reversed(head):
+        s = line.strip()
+        if not s:
+            continue
+        m = re.match(r'^(?:\d+[.)]\s*)?\*{1,2}\s*(.+?)\s*\*{1,2}\s*$', s)
+        if m:
+            return m.group(1).strip()
+        m = re.match(r'^#{1,4}\s*(.+?)\s*$', s)
+        if m:
+            return m.group(1).strip()
+    return ''
+
+
 def detect_prompt_candidates(text: str, limit: int = 40) -> list:
     """从文本里找出提示词候选。
 
@@ -75,13 +93,13 @@ def detect_prompt_candidates(text: str, limit: int = 40) -> list:
     out = []
     seen = set()
 
-    def _add(t, kind, conf, evidence, offset):
+    def _add(t, kind, conf, evidence, offset, title=''):
         key = _norm(t)[:120]
         if not key or key in seen:
             return
         seen.add(key)
         out.append({'text': t.strip(), 'kind': kind, 'confidence': conf,
-                    'evidence': evidence, 'offset': offset})
+                    'evidence': evidence, 'offset': offset, 'title': title or ''})
 
     # 1) 明确标注「提示词 / prompt / 复制这段」→ 采信
     for m in EXPLICIT_RE.finditer(text):
@@ -100,6 +118,33 @@ def detect_prompt_candidates(text: str, limit: int = 40) -> list:
             _add(inner, 'quoted_instruction', 0.80, '引号内为祈使句', m.start())
         elif _has_taste_word(inner):
             _add(inner, 'weak_mention', 0.42, '引号内含风格/提示类关键词', m.start())
+
+    # 2b) Markdown 引用块（> 开头）→ 提示词常写在引用里
+    #     按「连续引用行」分组：同一节里可能连着排了多条提示词，不能并成一条
+    run = []
+    runs = []
+    for ln in (text or '').split('\n'):
+        s = ln.strip()
+        if s.startswith('>'):
+            run.append(s.lstrip('> ').strip())
+        else:
+            if run:
+                runs.append(' '.join(x for x in run if x).strip())
+                run = []
+    if run:
+        runs.append(' '.join(x for x in run if x).strip())
+    for quote in runs:
+        if len(_norm(quote)) < 20:
+            continue
+        if any(p in quote for p in UI_PHRASES):
+            continue
+        pos = text.find(quote[:40])
+        _title = _heading_before(text, pos)
+        if ':' in quote or '：' in quote or _looks_imperative(quote):
+            conf = 0.80 if _looks_imperative(quote) else 0.72
+            _add(quote, 'quoted_instruction', conf, 'Markdown 引用块中的指令模板', pos, title=_title)
+        elif len(_norm(quote)) <= 160:
+            _add(quote, 'weak_mention', 0.62, 'Markdown 引用块，缺明显指令特征', pos, title=_title)
 
     # 3) 独立成段的祈使句 → 采信（过滤界面话术与普通陈述句）
     for blk in _split_blocks(text):
@@ -121,17 +166,22 @@ def detect_prompt_candidates(text: str, limit: int = 40) -> list:
 
     # 4) 只提到关键词的短句 → 存疑
     for m in LINE_RE.finditer(text):
-        line = m.group(0).strip()
+        line = m.group(0).strip().lstrip('> ').strip()
         if EXPLICIT_RE.match(line) or re.match(r'(提示词|提示语|咒语|指令)\s*[：:]', line):
             # 开头就是「提示词 / prompt」的，交给规则 1 处理，这里不重复收
             continue
         if any(p in line for p in UI_PHRASES):
             continue
+        if line.startswith(('#', '*', '|', '-', '>', chr(96))):
+            continue
+        if len(_norm(line)) > 120:
+            continue
         if _has_taste_word(line) and len(_norm(line)) >= 12:
             _add(line, 'weak_mention', 0.38, '含提示词相关关键词但不像完整提示词', m.start())
 
-    # 去重：归一化后互相包含的条目只留最长的那条（避免同一段被切成多条）
-    out.sort(key=lambda x: (-len(_norm(x['text'])), x['offset'] if x['offset'] >= 0 else 0))
+    # 去重：置信度高者优先；归一化后互相包含的条目只留一条
+    out.sort(key=lambda x: (-float(x.get('confidence', 0)), -len(_norm(x['text'])),
+                           x['offset'] if x['offset'] >= 0 else 0))
     kept = []
     for c in out:
         key = _norm(c['text'])
@@ -159,7 +209,7 @@ def split_by_confidence(candidates: list, threshold: float = 0.70) -> tuple:
 
 KIND_LABELS = {
     'explicit_quote': '原文明确标注为提示词',
-    'quoted_instruction': '引号内的祈使句',
+    'quoted_instruction': '引号／引用块内的指令模板',
     'imperative_line': '独立成段的祈使句',
     'weak_mention': '仅含提示词相关关键词',
 }
@@ -212,7 +262,7 @@ def render_prompt_doc(meta: dict, confirmed: list, pending: list, lang: str = 'z
         a('_未发现明确可用的提示词。_')
         a('')
     for i, c in enumerate(confirmed, 1):
-        head = (c.get('text', '')[:24] or '').strip().replace('\n', ' ')
+        head = (c.get('title') or c.get('text', '')[:24] or '').strip().replace('\n', ' ')
         a('### %02d · %s' % (i, head or '未命名'))
         a('')
         a('- **判定依据**：%s' % KIND_LABELS.get(c.get('kind'), c.get('kind', '')))

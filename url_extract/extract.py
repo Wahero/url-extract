@@ -68,7 +68,7 @@ import jinja2
 CST = timezone(timedelta(hours=8))
 
 # 版本号（单一来源，与 pyproject.toml 保持同步）
-__version__ = '2.16.0'
+__version__ = '2.16.1'
 
 
 def _configure_stdio_utf8() -> None:
